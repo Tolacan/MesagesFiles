@@ -1,0 +1,14 @@
+{
+  "name": "lab-api (Go)",
+  "dockerComposeFile": "docker-compose.yml",
+  "service": "app",
+  "workspaceFolder": "/workspace",
+  "postCreateCommand": "go mod download",
+  "remoteUser": "root",
+  "forwardPorts": [8080, 5432, 6379],
+  "customizations": {
+    "jetbrains": {
+      "backend": "GoLand"
+    }
+  }
+}
