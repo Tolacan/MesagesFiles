@@ -25,24 +25,24 @@ type Config struct {
 
 	EncryptionKey string
 
-	TwilioAccountSID          string
-	TwilioAuthToken           string
-	TwilioWhatsAppFrom        string
-	TwilioResultTemplateSID   string
-	TwilioCodeTemplateSID     string
-	TwilioOptInTemplateSID    string
-	TwilioWebhookURL          string
+	TwilioAccountSID        string
+	TwilioAuthToken         string
+	TwilioWhatsAppFrom      string
+	TwilioResultTemplateSID string
+	TwilioCodeTemplateSID   string
+	TwilioOptInTemplateSID  string
+	TwilioWebhookURL        string
 
 	SupabaseURL        string
 	SupabaseServiceKey string
 	SupabaseBucket     string
 
-	LabName              string
-	DownloadBaseURL      string
-	DownloadLinkTTL      time.Duration
-	VerificationCodeTTL  time.Duration
-	ResultGracePeriod    time.Duration
-	CORSAllowedOrigins   string
+	LabName             string
+	DownloadBaseURL     string
+	DownloadLinkTTL     time.Duration
+	VerificationCodeTTL time.Duration
+	ResultGracePeriod   time.Duration
+	CORSAllowedOrigins  string
 }
 
 func Load() *Config {

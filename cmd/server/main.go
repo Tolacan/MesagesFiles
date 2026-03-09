@@ -12,9 +12,14 @@ import (
 	"github.com/lab-api/lab-api/internal/config"
 	"github.com/lab-api/lab-api/internal/handlers"
 	"github.com/lab-api/lab-api/internal/infrastructure/cache"
+	cryptoprovider "github.com/lab-api/lab-api/internal/infrastructure/crypto"
 	"github.com/lab-api/lab-api/internal/infrastructure/database"
+	"github.com/lab-api/lab-api/internal/infrastructure/database/repositories"
+	storageprovider "github.com/lab-api/lab-api/internal/infrastructure/storage"
 	"github.com/lab-api/lab-api/internal/middleware"
 	"github.com/lab-api/lab-api/internal/router"
+	"github.com/lab-api/lab-api/internal/services"
+	jwtutil "github.com/lab-api/lab-api/pkg/jwt"
 )
 
 func main() {
@@ -51,13 +56,32 @@ func main() {
 	defer redisCache.Close()
 
 	healthHandler := handlers.NewHealthHandler(dbPool, redisCache.Client())
+	jwtManager := jwtutil.NewManager(cfg.JWTSecret, cfg.JWTAccessTTL, cfg.JWTRefreshTTL, "lab-api")
+	cryptoProvider := cryptoprovider.NewAESCrypto(cfg.EncryptionKey)
+	clientRepo := repositories.NewClientRepository(dbPool)
+	catalogRepo := repositories.NewCatalogRepository(dbPool)
+	orderRepo := repositories.NewOrderRepository(dbPool)
+	resultRepo := repositories.NewResultRepository(dbPool)
+
+	adminUserRepo := repositories.NewAdminUserRepository(dbPool)
+	refreshTokenRepo := repositories.NewRefreshTokenRepository(dbPool)
+	storage := storageprovider.NewSupabaseStorage(cfg.SupabaseURL, cfg.SupabaseServiceKey, cfg.SupabaseBucket)
+	clientService := services.NewClientService(clientRepo, cryptoProvider)
+	catalogService := services.NewCatalogService(catalogRepo)
+	orderService := services.NewOrderService(orderRepo, clientRepo, catalogRepo)
+	resultService := services.NewResultService(resultRepo, orderRepo, storage)
+	authService := services.NewAuthService(adminUserRepo, refreshTokenRepo, jwtManager)
+	clientHandler := handlers.NewClientHandler(clientService)
+	catalogHandler := handlers.NewCatalogHandler(catalogService)
+	orderHandler := handlers.NewOrderHandler(orderService)
+	resultHandler := handlers.NewResultHandler(resultService)
+	authHandler := handlers.NewAuthHandler(authService)
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: middleware.ErrorHandler,
 		AppName:      "Lab API v1.0.0",
 	})
-
-	router.Setup(app, cfg, healthHandler)
+	router.Setup(app, cfg, healthHandler, authHandler, clientHandler, catalogHandler, orderHandler, resultHandler, jwtManager)
 
 	go func() {
 		if err := app.Listen(":" + cfg.ServerPort); err != nil {

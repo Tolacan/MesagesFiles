@@ -1,0 +1,787 @@
+# API Reference — Lab API v1
+
+Base URL: `http://localhost:8080/api/v1`
+
+---
+
+## Convenciones generales
+
+### Autenticación
+
+Todos los endpoints protegidos requieren el header:
+
+```
+Authorization: Bearer <access_token>
+```
+
+El `access_token` se obtiene de los endpoints `/auth/login` o `/auth/refresh`.
+
+### Formato de respuesta exitosa
+
+```json
+{
+  "success": true,
+  "data": { ... },
+  "request_id": "uuid"
+}
+```
+
+### Formato de respuesta paginada
+
+```json
+{
+  "success": true,
+  "data": [ ... ],
+  "total": 42,
+  "page": 1,
+  "per_page": 20,
+  "total_pages": 3,
+  "request_id": "uuid"
+}
+```
+
+### Formato de error
+
+```json
+{
+  "success": false,
+  "code": "ERROR_CODE",
+  "message": "descripción del error",
+  "request_id": "uuid"
+}
+```
+
+### Códigos de error comunes
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `TOKEN_INVALID` | 401 | Token ausente, malformado o inválido |
+| `TOKEN_EXPIRED` | 401 | Token vencido, usar `/auth/refresh` |
+| `FORBIDDEN` | 403 | Rol sin permisos para esta acción |
+| `INVALID_BODY` | 400 | Body no parseable |
+| `VALIDATION_ERROR` | 400 | Campo inválido (ver `message`) |
+| `INTERNAL_ERROR` | 500 | Error inesperado del servidor |
+
+---
+
+## Health
+
+### GET /health
+
+Verifica conectividad con base de datos y Redis. No requiere autenticación.
+
+**Respuesta 200**
+```json
+{
+  "status": "healthy",
+  "services": {
+    "postgres": "healthy",
+    "redis": "healthy"
+  }
+}
+```
+
+---
+
+## Auth
+
+### POST /auth/register
+
+> **Solo disponible una vez** para crear el primer superadmin (bootstrap). Queda deshabilitado después.
+
+**Body**
+```json
+{
+  "full_name": "Admin Principal",
+  "email": "admin@example.com",
+  "password": "MinOcho1!",
+  "role": "superadmin",
+  "license_number": ""
+}
+```
+
+| Campo | Tipo | Requerido | Descripción |
+|---|---|---|---|
+| `full_name` | string | ✅ | Mínimo 3 caracteres |
+| `email` | string | ✅ | Email válido |
+| `password` | string | ✅ | Mínimo 8 caracteres |
+| `role` | string | ❌ | `superadmin` \| `chemist` \| `receptionist`. Omitir en bootstrap lo asigna como `superadmin` |
+| `license_number` | string | ⚠️ | Requerido si `role = chemist` |
+
+**Respuesta 201** — igual al objeto de `/auth/login`
+
+**Errores específicos**
+
+| Código | Descripción |
+|---|---|
+| `REGISTRATION_DISABLED` | Ya existe un usuario; registro bloqueado |
+| `EMAIL_ALREADY_EXISTS` | Email duplicado |
+
+---
+
+### POST /auth/login
+
+**Body**
+```json
+{
+  "email": "admin@example.com",
+  "password": "MinOcho1!"
+}
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "user": {
+      "id": "uuid",
+      "full_name": "Admin Principal",
+      "email": "admin@example.com",
+      "role": "superadmin",
+      "license_number": "",
+      "mfa_enabled": false,
+      "is_active": true,
+      "last_login_at": "2026-03-09T03:41:00Z"
+    },
+    "tokens": {
+      "token_type": "Bearer",
+      "access_token": "eyJ...",
+      "refresh_token": "eyJ...",
+      "access_expires_at": "2026-03-09T03:56:00Z",
+      "refresh_expires_at": "2026-03-16T03:41:00Z"
+    }
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `INVALID_CREDENTIALS` | 401 | Email o password incorrectos |
+| `USER_NOT_ACTIVE` | 403 | Cuenta desactivada |
+
+---
+
+### POST /auth/refresh
+
+Rota el refresh token. El token anterior queda invalidado.
+
+**Body**
+```json
+{
+  "refresh_token": "eyJ..."
+}
+```
+
+**Respuesta 200** — misma estructura que `/auth/login`
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `TOKEN_INVALID` | 401 | Refresh token inválido o ya rotado |
+| `TOKEN_EXPIRED` | 401 | Refresh token vencido, re-login requerido |
+
+---
+
+## Clients
+
+> Todos los endpoints de clientes requieren `Authorization: Bearer <token>`.
+
+### Roles y permisos
+
+| Acción | superadmin | chemist | receptionist |
+|---|---|---|---|
+| Crear cliente | ✅ | ❌ | ✅ |
+| Listar clientes | ✅ | ✅ | ✅ |
+| Ver cliente por ID | ✅ | ✅ | ✅ |
+| Actualizar cliente | ✅ | ❌ | ✅ |
+| Suspender cliente | ✅ | ❌ | ❌ |
+
+---
+
+### POST /clients
+
+Crea un nuevo cliente. El teléfono y el ID de gobierno se almacenan cifrados (AES-256-GCM). El número de teléfono se devuelve descifrado en la respuesta.
+
+**Body**
+```json
+{
+  "full_name": "Juan Perez",
+  "phone_number": "+521234567890",
+  "date_of_birth": "1990-05-15",
+  "government_id": "CURP123456",
+  "email": "juan@example.com"
+}
+```
+
+| Campo | Tipo | Requerido | Descripción |
+|---|---|---|---|
+| `full_name` | string | ✅ | Mínimo 3 caracteres |
+| `phone_number` | string | ✅ | Formato E.164 (ej: `+521234567890`) |
+| `date_of_birth` | string | ✅ | Formato `YYYY-MM-DD`, debe ser pasado |
+| `government_id` | string | ❌ | 6–20 caracteres si se envía |
+| `email` | string | ❌ | Email válido, máx 254 chars |
+
+**Respuesta 201**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "3e597317-0aba-4c2e-82c9-51e2db0809a4",
+    "full_name": "Juan Perez",
+    "phone_number": "+521234567890",
+    "date_of_birth": "1990-05-15",
+    "government_id": "CURP123456",
+    "email": "juan@example.com",
+    "whatsapp_verified": false,
+    "whatsapp_opted_in_at": null,
+    "status": "pending",
+    "created_at": "2026-03-09T03:41:25Z",
+    "updated_at": "2026-03-09T03:41:25Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `PHONE_ALREADY_EXISTS` | 409 | Número de teléfono ya registrado |
+| `VALIDATION_ERROR` | 400 | Campo inválido (ver `message`) |
+
+---
+
+### GET /clients
+
+Lista clientes con paginación y filtros opcionales.
+
+**Query params**
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `page` | int | `1` | Número de página |
+| `per_page` | int | `20` | Resultados por página (máx 100) |
+| `status` | string | — | Filtrar por `pending` \| `verified` \| `suspended` |
+| `search` | string | — | Búsqueda por nombre o email (ILIKE). Si el valor es un número E.164 válido, también busca por hash de teléfono |
+
+**Ejemplo**
+```
+GET /clients?page=1&per_page=20&status=pending&search=Juan
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "full_name": "Juan Perez",
+      "phone_number": "+521234567890",
+      "date_of_birth": "1990-05-15",
+      "government_id": "CURP123456",
+      "email": "juan@example.com",
+      "whatsapp_verified": false,
+      "whatsapp_opted_in_at": null,
+      "status": "pending",
+      "created_at": "2026-03-09T03:41:25Z",
+      "updated_at": "2026-03-09T03:41:25Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "per_page": 20,
+  "total_pages": 1,
+  "request_id": "uuid"
+}
+```
+
+---
+
+### GET /clients/:id
+
+Devuelve el detalle de un cliente por UUID.
+
+**Path param:** `id` — UUID del cliente
+
+**Respuesta 200** — mismo objeto `data` que en `POST /clients`
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CLIENT_NOT_FOUND` | 404 | No existe cliente con ese ID |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+
+---
+
+### PUT /clients/:id
+
+Actualiza todos los datos editables del cliente. Vuelve a cifrar el teléfono y el ID de gobierno.
+
+> Si el `phone_number` cambia, se verifica que no esté ya registrado por otro cliente.
+
+**Path param:** `id` — UUID del cliente
+
+**Body** — misma estructura que `POST /clients`
+
+**Respuesta 200** — mismo objeto `data` con `updated_at` actualizado
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CLIENT_NOT_FOUND` | 404 | No existe cliente con ese ID |
+| `PHONE_ALREADY_EXISTS` | 409 | El teléfono ya pertenece a otro cliente |
+
+---
+
+### PATCH /clients/:id/suspend
+
+Suspende al cliente (`status → suspended`). Solo `superadmin`.
+
+**Path param:** `id` — UUID del cliente
+
+**Body:** ninguno
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "uuid",
+    "status": "suspended",
+    "updated_at": "2026-03-09T03:41:48Z",
+    ...
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CLIENT_NOT_FOUND` | 404 | No existe cliente con ese ID |
+| `FORBIDDEN` | 403 | Rol sin permiso para suspender |
+
+---
+
+## Catalog
+
+> Todos los endpoints de catálogo requieren `Authorization: Bearer <token>`.
+
+### Roles y permisos
+
+| Acción | superadmin | chemist | receptionist |
+|---|---|---|---|
+| Listar catálogo | ✅ | ✅ | ✅ |
+| Ver ítem por ID | ✅ | ✅ | ✅ |
+| Crear ítem | ✅ | ❌ | ✅ |
+| Actualizar ítem | ✅ | ❌ | ✅ |
+| Eliminar ítem | ✅ | ❌ | ❌ |
+
+---
+
+### POST /catalog
+
+Crea un nuevo servicio del catálogo.
+
+**Body**
+```json
+{
+  "name": "Biometría hemática",
+  "description": "Conteo sanguíneo completo",
+  "category": "hematologia",
+  "sample_type": "sangre",
+  "turnaround_hours": 24,
+  "price": 350.00,
+  "is_active": true
+}
+```
+
+| Campo | Tipo | Requerido | Descripción |
+|---|---|---|---|
+| `name` | string | ✅ | Mínimo 3 caracteres |
+| `description` | string | ❌ | Descripción del estudio |
+| `category` | string | ✅ | Categoría del servicio |
+| `sample_type` | string | ✅ | Tipo de muestra |
+| `turnaround_hours` | int | ✅ | Debe ser mayor a 0 |
+| `price` | number | ✅ | Debe ser mayor a 0 |
+| `is_active` | bool | ❌ | Default `true` si se omite |
+
+**Respuesta 201**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "f2f4e02a-a8fe-4d91-ae95-1afc18fdb7d1",
+    "name": "Biometría hemática",
+    "description": "Conteo sanguíneo completo",
+    "category": "hematologia",
+    "sample_type": "sangre",
+    "turnaround_hours": 24,
+    "price": 350,
+    "is_active": true,
+    "created_at": "2026-03-09T04:18:12Z",
+    "updated_at": "2026-03-09T04:18:12Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | Campo inválido (ver `message`) |
+| `FORBIDDEN` | 403 | Rol sin permiso para crear |
+
+---
+
+### GET /catalog
+
+Lista los servicios del catálogo con paginación.
+
+**Query params**
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `page` | int | `1` | Número de página |
+| `per_page` | int | `20` | Resultados por página (máx 100) |
+
+**Ejemplo**
+```
+GET /catalog?page=1&per_page=20
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "f2f4e02a-a8fe-4d91-ae95-1afc18fdb7d1",
+      "name": "Biometría hemática",
+      "description": "Conteo sanguíneo completo",
+      "category": "hematologia",
+      "sample_type": "sangre",
+      "turnaround_hours": 24,
+      "price": 350,
+      "is_active": true,
+      "created_at": "2026-03-09T04:18:12Z",
+      "updated_at": "2026-03-09T04:18:12Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "per_page": 20,
+  "total_pages": 1,
+  "request_id": "uuid"
+}
+```
+
+---
+
+### GET /catalog/:id
+
+Devuelve el detalle de un servicio del catálogo por UUID.
+
+**Path param:** `id` — UUID del ítem de catálogo
+
+**Respuesta 200** — mismo objeto `data` que en `POST /catalog`
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CATALOG_NOT_FOUND` | 404 | No existe un servicio con ese ID |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+
+---
+
+### PUT /catalog/:id
+
+Actualiza todos los datos editables del servicio del catálogo.
+
+**Path param:** `id` — UUID del ítem de catálogo
+
+**Body** — misma estructura que `POST /catalog`
+
+**Respuesta 200** — mismo objeto `data` con `updated_at` actualizado
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CATALOG_NOT_FOUND` | 404 | No existe un servicio con ese ID |
+| `VALIDATION_ERROR` | 400 | Campo inválido (ver `message`) |
+| `FORBIDDEN` | 403 | Rol sin permiso para actualizar |
+
+---
+
+### DELETE /catalog/:id
+
+Elimina un servicio del catálogo. Solo `superadmin`.
+
+**Path param:** `id` — UUID del ítem de catálogo
+
+**Body:** ninguno
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CATALOG_NOT_FOUND` | 404 | No existe un servicio con ese ID |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+| `FORBIDDEN` | 403 | Rol sin permiso para eliminar |
+
+---
+
+## Orders
+
+> Todos los endpoints de órdenes requieren `Authorization: Bearer <token>`.
+
+### Roles y permisos
+
+| Acción | superadmin | chemist | receptionist |
+|---|---|---|---|
+| Crear orden | ✅ | ❌ | ✅ |
+| Listar órdenes | ✅ | ✅ | ✅ |
+| Ver orden por ID | ✅ | ✅ | ✅ |
+| Cambiar estado | ✅ | ✅ | ✅ |
+
+---
+
+### POST /orders
+
+Crea una nueva orden. El backend genera automáticamente `order_number` con formato `LAB-YYYY-NNNNN`.
+
+**Body**
+```json
+{
+  "client_id": "3e597317-0aba-4c2e-82c9-51e2db0809a4",
+  "notes": "Paciente prioritario",
+  "items": [
+    {
+      "service_id": "48e4405c-40fd-44cf-a8a7-5e1ae17e1956"
+    }
+  ]
+}
+```
+
+| Campo | Tipo | Requerido | Descripción |
+|---|---|---|---|
+| `client_id` | string (UUID) | ✅ | UUID del cliente |
+| `notes` | string | ❌ | Notas internas de la orden |
+| `items` | array | ✅ | Debe contener al menos un servicio |
+| `items[].service_id` | string (UUID) | ✅ | UUID del servicio del catálogo |
+
+**Respuesta 201**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "9c21d015-0997-4b4e-be96-88e727cf9873",
+    "client_id": "3e597317-0aba-4c2e-82c9-51e2db0809a4",
+    "order_number": "LAB-2026-00001",
+    "created_by": "0f2ff8fa-6cd5-4b0a-b16a-6f2d25d550df",
+    "status": "pending",
+    "notes": "Paciente prioritario",
+    "created_at": "2026-03-09T04:34:12.345678Z",
+    "updated_at": "2026-03-09T04:34:12.345678Z",
+    "items": [
+      {
+        "id": "a4ddb5ec-f685-40c7-b040-e1197a59c793",
+        "service_id": "48e4405c-40fd-44cf-a8a7-5e1ae17e1956",
+        "status": "pending",
+        "created_at": "2026-03-09T04:34:12.345678Z"
+      }
+    ]
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | `client_id` inválido, `items` vacío o `service_id` inválido |
+| `CLIENT_NOT_FOUND` | 404 | No existe cliente con ese ID |
+| `CATALOG_NOT_FOUND` | 404 | No existe servicio con ese ID |
+| `FORBIDDEN` | 403 | Rol sin permiso para crear |
+
+---
+
+### GET /orders
+
+Lista órdenes con paginación.
+
+**Query params**
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `page` | int | `1` | Número de página |
+| `per_page` | int | `20` | Resultados por página (máx 100) |
+
+**Ejemplo**
+```
+GET /orders?page=1&per_page=10
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "9c21d015-0997-4b4e-be96-88e727cf9873",
+      "client_id": "3e597317-0aba-4c2e-82c9-51e2db0809a4",
+      "order_number": "LAB-2026-00001",
+      "created_by": "0f2ff8fa-6cd5-4b0a-b16a-6f2d25d550df",
+      "status": "in_progress",
+      "notes": "Paciente prioritario",
+      "created_at": "2026-03-09T04:34:12.345678Z",
+      "updated_at": "2026-03-09T04:35:01.123456Z",
+      "items": [
+        {
+          "id": "a4ddb5ec-f685-40c7-b040-e1197a59c793",
+          "service_id": "48e4405c-40fd-44cf-a8a7-5e1ae17e1956",
+          "status": "pending",
+          "created_at": "2026-03-09T04:34:12.345678Z"
+        }
+      ]
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "per_page": 10,
+  "total_pages": 1,
+  "request_id": "uuid"
+}
+```
+
+---
+
+### GET /orders/:id
+
+Devuelve el detalle de una orden por UUID.
+
+**Path param:** `id` — UUID de la orden
+
+**Respuesta 200** — mismo objeto `data` que en `POST /orders`
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `ORDER_NOT_FOUND` | 404 | No existe orden con ese ID |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+
+---
+
+### PATCH /orders/:id/status
+
+Actualiza el estado general de la orden.
+
+**Path param:** `id` — UUID de la orden
+
+**Body**
+```json
+{
+  "status": "in_progress"
+}
+```
+
+**Valores permitidos**
+- `pending`
+- `in_progress`
+- `completed`
+- `delivered`
+
+**Respuesta 200** — mismo objeto `data` que en `POST /orders`, con `status` y `updated_at` actualizados
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `ORDER_NOT_FOUND` | 404 | No existe orden con ese ID |
+| `VALIDATION_ERROR` | 400 | Estado inválido o `id` mal formado |
+
+---
+## Modelos de referencia
+
+### Client
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | string (UUID) | Identificador único |
+| `full_name` | string | Nombre completo |
+| `phone_number` | string | Número E.164 (descifrado en respuesta) |
+| `date_of_birth` | string (`YYYY-MM-DD`) | Fecha de nacimiento |
+| `government_id` | string | ID de gobierno (descifrado, opcional) |
+| `email` | string | Email de contacto (opcional) |
+| `whatsapp_verified` | bool | Si el cliente confirmó opt-in de WhatsApp |
+| `whatsapp_opted_in_at` | string (ISO 8601) \| null | Fecha de confirmación de WhatsApp |
+| `status` | string | `pending` \| `verified` \| `suspended` |
+| `created_at` | string (ISO 8601) | Fecha de creación |
+| `updated_at` | string (ISO 8601) | Última modificación |
+
+### ServiceCatalog
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | string (UUID) | Identificador único |
+| `name` | string | Nombre del estudio/servicio |
+| `description` | string | Descripción opcional |
+| `category` | string | Categoría del servicio |
+| `sample_type` | string | Tipo de muestra |
+| `turnaround_hours` | int | Tiempo estimado de entrega en horas |
+| `price` | number | Precio del servicio |
+| `is_active` | bool | Si el servicio está disponible |
+| `created_at` | string (ISO 8601) | Fecha de creación |
+| `updated_at` | string (ISO 8601) | Última modificación |
+### Order
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | string (UUID) | Identificador único de la orden |
+| `client_id` | string (UUID) | Cliente asociado |
+| `order_number` | string | Folio generado por backend (`LAB-YYYY-NNNNN`) |
+| `created_by` | string (UUID) | Usuario admin que creó la orden |
+| `status` | string | `pending` \| `in_progress` \| `completed` \| `delivered` |
+| `notes` | string | Notas internas opcionales |
+| `created_at` | string (ISO 8601) | Fecha de creación |
+| `updated_at` | string (ISO 8601) | Última modificación |
+| `items` | `OrderItem[]` | Servicios incluidos en la orden |
+
+### OrderItem
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | string (UUID) | Identificador único del item |
+| `service_id` | string (UUID) | Servicio del catálogo asociado |
+| `status` | string | Estado actual del item |
+| `created_at` | string (ISO 8601) | Fecha de creación |
+
+### AdminRole
+
+| Valor | Descripción |
+|---|---|
+| `superadmin` | Acceso total |
+| `chemist` | Químico — sube y verifica resultados |
+| `receptionist` | Recepcionista — gestiona clientes y órdenes |

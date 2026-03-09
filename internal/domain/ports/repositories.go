@@ -14,8 +14,9 @@ type Pagination struct {
 }
 
 type ClientFilter struct {
-	Status *entities.ClientStatus
-	Search string
+	Status    *entities.ClientStatus
+	Search    string
+	PhoneHash string
 }
 
 type ClientRepository interface {
@@ -32,6 +33,12 @@ type AdminUserRepository interface {
 	GetByEmail(ctx context.Context, email string) (*entities.AdminUser, error)
 	Update(ctx context.Context, user *entities.AdminUser) error
 	List(ctx context.Context, page Pagination) ([]*entities.AdminUser, int64, error)
+}
+
+type RefreshTokenRepository interface {
+	Create(ctx context.Context, token *entities.RefreshToken) error
+	GetByTokenHash(ctx context.Context, tokenHash string) (*entities.RefreshToken, error)
+	RevokeByTokenHash(ctx context.Context, tokenHash string) error
 }
 
 type OrderRepository interface {
@@ -53,6 +60,7 @@ type CatalogRepository interface {
 	Create(ctx context.Context, item *entities.ServiceCatalog) error
 	GetByID(ctx context.Context, id uuid.UUID) (*entities.ServiceCatalog, error)
 	Update(ctx context.Context, item *entities.ServiceCatalog) error
+	Delete(ctx context.Context, id uuid.UUID) error
 	List(ctx context.Context, page Pagination) ([]*entities.ServiceCatalog, int64, error)
 }
 
