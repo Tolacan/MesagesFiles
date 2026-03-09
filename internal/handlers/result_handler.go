@@ -143,6 +143,12 @@ func (h *ResultHandler) Publish(c *fiber.Ctx) error {
 }
 
 func toResultResponse(result *services.ResultView) responses.ResultResponse {
+	var downloadToken *string
+	if result.DownloadToken != nil {
+		value := result.DownloadToken.String()
+		downloadToken = &value
+	}
+
 	var verifiedBy *string
 	if result.VerifiedBy != nil {
 		value := result.VerifiedBy.String()
@@ -150,18 +156,19 @@ func toResultResponse(result *services.ResultView) responses.ResultResponse {
 	}
 
 	return responses.ResultResponse{
-		ID:           result.ID.String(),
-		OrderID:      result.OrderID.String(),
-		ClientID:     result.ClientID.String(),
-		UploadedBy:   result.UploadedBy.String(),
-		FilePath:     result.FilePath,
-		FileChecksum: result.FileChecksum,
-		VerifiedBy:   verifiedBy,
-		Status:       string(result.Status),
-		UploadedAt:   result.UploadedAt,
-		VerifiedAt:   result.VerifiedAt,
-		PublishedAt:  result.PublishedAt,
-		DeliveredAt:  result.DeliveredAt,
+		ID:            result.ID.String(),
+		OrderID:       result.OrderID.String(),
+		ClientID:      result.ClientID.String(),
+		UploadedBy:    result.UploadedBy.String(),
+		DownloadToken: downloadToken,
+		FilePath:      result.FilePath,
+		FileChecksum:  result.FileChecksum,
+		VerifiedBy:    verifiedBy,
+		Status:        string(result.Status),
+		UploadedAt:    result.UploadedAt,
+		VerifiedAt:    result.VerifiedAt,
+		PublishedAt:   result.PublishedAt,
+		DeliveredAt:   result.DeliveredAt,
 	}
 }
 

@@ -723,6 +723,312 @@ Actualiza el estado general de la orden.
 | `VALIDATION_ERROR` | 400 | Estado inválido o `id` mal formado |
 
 ---
+## Results
+
+> Todos los endpoints de resultados requieren `Authorization: Bearer <token>`.
+
+### Roles y permisos
+
+| Acción | superadmin | chemist | receptionist |
+|---|---|---|---|
+| Subir resultado | ✅ | ✅ | ❌ |
+| Listar resultados | ✅ | ✅ | ❌ |
+| Verificar resultado | ✅ | ✅ | ❌ |
+| Publicar resultado | ✅ | ✅ | ❌ |
+
+### Flujo funcional
+
+1. `POST /results` crea el resultado en estado `draft`.
+2. `POST /results/:id/verify` cambia a `verified`.
+3. `POST /results/:id/publish` cambia a `published` y genera `download_token`.
+4. Cuando el paciente descarga correctamente el PDF, el resultado pasa a `delivered`.
+
+### Reglas importantes
+
+- El upload usa `multipart/form-data`.
+- El archivo debe ser PDF real, validado por magic bytes `%PDF-`.
+- Tamaño máximo permitido: `10MB`.
+- El checksum `SHA-256` se calcula en backend.
+- No se permite subir un archivo duplicado por checksum.
+- El químico que sube el resultado no puede verificarlo.
+- `download_token` solo aparece a partir de `publish`.
+
+---
+
+### POST /results
+
+Sube un PDF de resultado y lo registra en Supabase Storage.
+
+**Content-Type**
+```http
+multipart/form-data
+```
+
+**Campos del form**
+
+| Campo | Tipo | Requerido | Descripción |
+|---|---|---|---|
+| `order_id` | string (UUID) | ✅ | UUID de la orden asociada |
+| `pdf` | file | ✅ | Archivo PDF del resultado |
+
+**Ejemplo con curl**
+```bash
+curl -X POST "http://localhost:8080/api/v1/results" \
+  -H "Authorization: Bearer <access_token>" \
+  -F "order_id=9c21d015-0997-4b4e-be96-88e727cf9873" \
+  -F "pdf=@resultado.pdf;type=application/pdf"
+```
+
+**Respuesta 201**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "4c9bc5d5-894d-4917-8510-dfd74d1186c4",
+    "order_id": "9c21d015-0997-4b4e-be96-88e727cf9873",
+    "client_id": "3e597317-0aba-4c2e-82c9-51e2db0809a4",
+    "uploaded_by": "188d340e-4e83-4e10-9593-a5e5f00bf5a8",
+    "file_path": "results/LAB-2026-00001/4c9bc5d5-894d-4917-8510-dfd74d1186c4.pdf",
+    "file_checksum": "87fd531c34ce57d525703c84cc78e1cc82291aad1db92c4f3f00abb20afead7f",
+    "status": "draft",
+    "uploaded_at": "2026-03-09T19:00:13.600664Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `VALIDATION_ERROR` | 400 | `order_id` inválido o archivo faltante |
+| `INVALID_PDF` | 400 | El archivo no es un PDF válido |
+| `FILE_TOO_LARGE` | 413 | El archivo excede 10MB |
+| `ORDER_NOT_FOUND` | 404 | La orden no existe |
+| `DUPLICATE_FILE` | 409 | Ya existe un resultado con el mismo checksum |
+
+---
+
+### GET /results
+
+Lista resultados con paginación.
+
+**Query params**
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `page` | int | `1` | Número de página |
+| `per_page` | int | `20` | Resultados por página (máx 100) |
+
+**Ejemplo**
+```
+GET /results?page=1&per_page=20
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "4c9bc5d5-894d-4917-8510-dfd74d1186c4",
+      "order_id": "9c21d015-0997-4b4e-be96-88e727cf9873",
+      "client_id": "3e597317-0aba-4c2e-82c9-51e2db0809a4",
+      "uploaded_by": "188d340e-4e83-4e10-9593-a5e5f00bf5a8",
+      "file_path": "results/LAB-2026-00001/4c9bc5d5-894d-4917-8510-dfd74d1186c4.pdf",
+      "file_checksum": "87fd531c34ce57d525703c84cc78e1cc82291aad1db92c4f3f00abb20afead7f",
+      "verified_by": "742dd24e-ffb1-4074-b06c-e3523ab3fcc0",
+      "status": "delivered",
+      "uploaded_at": "2026-03-09T19:00:13.600664Z",
+      "verified_at": "2026-03-09T19:00:14.445156Z",
+      "published_at": "2026-03-09T19:00:14.449892Z",
+      "delivered_at": "2026-03-09T19:00:14.465069Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "per_page": 20,
+  "total_pages": 1,
+  "request_id": "uuid"
+}
+```
+
+---
+
+### POST /results/:id/verify
+
+Verifica un resultado en estado `draft`. Debe hacerlo un químico distinto al uploader.
+
+**Path param:** `id` — UUID del resultado
+
+**Body:** ninguno
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "4c9bc5d5-894d-4917-8510-dfd74d1186c4",
+    "status": "verified",
+    "verified_by": "742dd24e-ffb1-4074-b06c-e3523ab3fcc0",
+    "verified_at": "2026-03-09T19:00:14.445156Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `RESULT_NOT_FOUND` | 404 | No existe resultado con ese ID |
+| `RESULT_NOT_DRAFT` | 422 | El resultado ya no está en `draft` |
+| `CANNOT_VERIFY_OWN` | 403 | El uploader no puede auto-verificar |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+
+---
+
+### POST /results/:id/publish
+
+Publica un resultado verificado y asegura la existencia de un `download_token` para la descarga pública.
+
+> Si el resultado ya estaba `published` o `delivered`, el endpoint puede reutilizarse para recuperar el `download_token`.
+
+**Path param:** `id` — UUID del resultado
+
+**Body:** ninguno
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "4c9bc5d5-894d-4917-8510-dfd74d1186c4",
+    "status": "published",
+    "download_token": "aeff1d3f-0dc9-45c5-b971-188e18b1f920",
+    "published_at": "2026-03-09T19:00:14.449892Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `RESULT_NOT_FOUND` | 404 | No existe resultado con ese ID |
+| `RESULT_NOT_VERIFIED` | 422 | El resultado debe estar verificado antes de publicar |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+
+---
+
+## Download
+
+> Los endpoints de descarga son públicos. No requieren `Authorization`.
+
+### Flujo recomendado para frontend
+
+1. Recibir o recuperar el `download_token`.
+2. Llamar `GET /download/:token` para iniciar la descarga y disparar el código de verificación.
+3. Pedir al usuario el código de 6 dígitos.
+4. Llamar `POST /download/:token/verify`.
+5. Abrir o redirigir a `download_url`.
+
+### Reglas importantes
+
+- El token es UUID y funciona como identificador público del enlace.
+- El link expira según `expires_at`.
+- El código de verificación es de 6 dígitos.
+- Máximo de intentos: `3`.
+- Una vez usado correctamente, el link queda invalidado.
+- En desarrollo, la respuesta de inicio incluye `debug_code`.
+- En producción, `debug_code` no debe estar presente; el código se enviará por WhatsApp.
+
+---
+
+### GET /download/:token
+
+Inicia el proceso de descarga y genera el código temporal de verificación.
+
+**Path param:** `token` — UUID del token público de descarga
+
+**Body:** ninguno
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "token": "aeff1d3f-0dc9-45c5-b971-188e18b1f920",
+    "verification_required": true,
+    "expires_at": "2026-03-11T19:00:14.450053Z",
+    "code_expires_at": "2026-03-09T19:10:14.460000Z",
+    "debug_code": "897169"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `DOWNLOAD_NOT_FOUND` | 404 | El token no existe |
+| `LINK_EXPIRED` | 410 | El enlace ya venció |
+| `LINK_USED` | 410 | El enlace ya fue usado exitosamente |
+| `MAX_ATTEMPTS` | 429 | El enlace alcanzó el límite de intentos |
+| `VALIDATION_ERROR` | 400 | El `token` no es un UUID válido |
+
+---
+
+### POST /download/:token/verify
+
+Valida el código de 6 dígitos y devuelve una URL firmada temporal para descargar el PDF.
+
+**Path param:** `token` — UUID del token público de descarga
+
+**Body**
+```json
+{
+  "code": "897169"
+}
+```
+
+| Campo | Tipo | Requerido | Descripción |
+|---|---|---|---|
+| `code` | string | ✅ | Código de verificación de 6 dígitos |
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "download_url": "https://mjdrbraykttfcdbphgrt.supabase.co/storage/v1/object/sign/results-pdf/results/LAB-2026-00001/4c9bc5d5-894d-4917-8510-dfd74d1186c4.pdf?token=eyJ...",
+    "expires_at": "2026-03-09T19:05:14.465069Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Notas frontend**
+
+- `download_url` ya es una URL lista para abrir en navegador.
+- La URL firmada expira rápidamente; no debe persistirse por largo tiempo.
+- Si el usuario vuelve a intentar con el mismo token tras una descarga exitosa, recibirá `LINK_USED`.
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `INVALID_BODY` | 400 | Body inválido |
+| `VALIDATION_ERROR` | 400 | `code` vacío o token inválido |
+| `INVALID_CODE` | 401 | Código incorrecto |
+| `CODE_EXPIRED` | 410 | El código venció o no existe uno activo |
+| `LINK_EXPIRED` | 410 | El enlace ya venció |
+| `LINK_USED` | 410 | El enlace ya fue usado |
+| `MAX_ATTEMPTS` | 429 | Se alcanzó el máximo de intentos |
+
+---
 ## Modelos de referencia
 
 ### Client
@@ -755,6 +1061,41 @@ Actualiza el estado general de la orden.
 | `is_active` | bool | Si el servicio está disponible |
 | `created_at` | string (ISO 8601) | Fecha de creación |
 | `updated_at` | string (ISO 8601) | Última modificación |
+
+### Result
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | string (UUID) | Identificador único del resultado |
+| `order_id` | string (UUID) | Orden asociada |
+| `client_id` | string (UUID) | Cliente asociado |
+| `uploaded_by` | string (UUID) | Usuario que subió el archivo |
+| `download_token` | string (UUID) \| null | Token de descarga pública; aparece al publicar |
+| `file_path` | string | Ruta del archivo PDF en storage |
+| `file_checksum` | string | SHA-256 del archivo |
+| `verified_by` | string (UUID) \| null | Usuario que verificó el resultado |
+| `status` | string | `draft` \| `verified` \| `published` \| `delivered` |
+| `uploaded_at` | string (ISO 8601) | Fecha de upload |
+| `verified_at` | string (ISO 8601) \| null | Fecha de verificación |
+| `published_at` | string (ISO 8601) \| null | Fecha de publicación |
+| `delivered_at` | string (ISO 8601) \| null | Fecha de descarga exitosa |
+
+### DownloadInit
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `token` | string (UUID) | Token público del enlace |
+| `verification_required` | bool | Indica si se requiere código |
+| `expires_at` | string (ISO 8601) | Fecha de expiración del enlace |
+| `code_expires_at` | string (ISO 8601) \| null | Expiración del código actual |
+| `debug_code` | string | Solo en desarrollo, para pruebas locales |
+
+### DownloadVerify
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `download_url` | string | URL firmada temporal para descargar el PDF |
+| `expires_at` | string (ISO 8601) | Expiración de la URL firmada |
 ### Order
 
 | Campo | Tipo | Descripción |

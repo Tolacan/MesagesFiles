@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/rs/zerolog"
@@ -62,6 +63,7 @@ func main() {
 	catalogRepo := repositories.NewCatalogRepository(dbPool)
 	orderRepo := repositories.NewOrderRepository(dbPool)
 	resultRepo := repositories.NewResultRepository(dbPool)
+	downloadRepo := repositories.NewDownloadRepository(dbPool)
 
 	adminUserRepo := repositories.NewAdminUserRepository(dbPool)
 	refreshTokenRepo := repositories.NewRefreshTokenRepository(dbPool)
@@ -69,19 +71,21 @@ func main() {
 	clientService := services.NewClientService(clientRepo, cryptoProvider)
 	catalogService := services.NewCatalogService(catalogRepo)
 	orderService := services.NewOrderService(orderRepo, clientRepo, catalogRepo)
-	resultService := services.NewResultService(resultRepo, orderRepo, storage)
+	resultService := services.NewResultService(resultRepo, orderRepo, downloadRepo, storage, cfg.DownloadLinkTTL)
+	downloadService := services.NewDownloadService(downloadRepo, resultRepo, storage, cfg.VerificationCodeTTL, 5*time.Minute, cfg.IsDevelopment())
 	authService := services.NewAuthService(adminUserRepo, refreshTokenRepo, jwtManager)
 	clientHandler := handlers.NewClientHandler(clientService)
 	catalogHandler := handlers.NewCatalogHandler(catalogService)
 	orderHandler := handlers.NewOrderHandler(orderService)
 	resultHandler := handlers.NewResultHandler(resultService)
+	downloadHandler := handlers.NewDownloadHandler(downloadService)
 	authHandler := handlers.NewAuthHandler(authService)
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: middleware.ErrorHandler,
 		AppName:      "Lab API v1.0.0",
 	})
-	router.Setup(app, cfg, healthHandler, authHandler, clientHandler, catalogHandler, orderHandler, resultHandler, jwtManager)
+	router.Setup(app, cfg, healthHandler, authHandler, clientHandler, catalogHandler, orderHandler, resultHandler, downloadHandler, jwtManager)
 
 	go func() {
 		if err := app.Listen(":" + cfg.ServerPort); err != nil {

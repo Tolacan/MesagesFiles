@@ -104,7 +104,15 @@ func (s *SupabaseStorage) GetSignedURL(ctx context.Context, filePath string, exp
 		return data.SignedURL, nil
 	}
 
-	return s.baseURL + data.SignedURL, nil
+	relativeURL := strings.TrimSpace(data.SignedURL)
+	switch {
+	case strings.HasPrefix(relativeURL, "/storage/v1/"):
+		return s.baseURL + relativeURL, nil
+	case strings.HasPrefix(relativeURL, "/object/"), strings.HasPrefix(relativeURL, "object/"):
+		return s.baseURL + "/storage/v1/" + strings.TrimLeft(relativeURL, "/"), nil
+	default:
+		return s.baseURL + "/" + strings.TrimLeft(relativeURL, "/"), nil
+	}
 }
 
 func (s *SupabaseStorage) Delete(ctx context.Context, filePath string) error {

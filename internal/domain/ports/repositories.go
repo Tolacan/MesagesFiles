@@ -67,6 +67,7 @@ type CatalogRepository interface {
 type DownloadRepository interface {
 	Create(ctx context.Context, download *entities.ResultDownload) error
 	GetByToken(ctx context.Context, token uuid.UUID) (*entities.ResultDownload, error)
+	GetByResultID(ctx context.Context, resultID uuid.UUID) (*entities.ResultDownload, error)
 	Update(ctx context.Context, download *entities.ResultDownload) error
 }
 

@@ -26,6 +26,7 @@ var (
 	ErrClientNotVerified     = NewDomainError("CLIENT_NOT_VERIFIED", "client whatsapp not verified", 422)
 	ErrOrderNotFound         = NewDomainError("ORDER_NOT_FOUND", "order not found", 404)
 	ErrResultNotFound        = NewDomainError("RESULT_NOT_FOUND", "result not found", 404)
+	ErrDownloadNotFound      = NewDomainError("DOWNLOAD_NOT_FOUND", "download not found", 404)
 	ErrResultNotInDraft      = NewDomainError("RESULT_NOT_DRAFT", "result is not in draft status", 422)
 	ErrCannotVerifyOwnResult = NewDomainError("CANNOT_VERIFY_OWN", "cannot verify your own result", 403)
 	ErrResultNotVerified     = NewDomainError("RESULT_NOT_VERIFIED", "result must be verified first", 422)

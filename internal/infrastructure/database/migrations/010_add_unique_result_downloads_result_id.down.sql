@@ -1,0 +1,1 @@
+DROP INDEX IF EXISTS idx_result_downloads_result_id_unique;

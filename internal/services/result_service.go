@@ -28,35 +28,46 @@ type ListResultsInput struct {
 }
 
 type ResultView struct {
-	ID           uuid.UUID
-	OrderID      uuid.UUID
-	ClientID     uuid.UUID
-	UploadedBy   uuid.UUID
-	FilePath     string
-	FileChecksum string
-	VerifiedBy   *uuid.UUID
-	Status       entities.ResultStatus
-	UploadedAt   time.Time
-	VerifiedAt   *time.Time
-	PublishedAt  *time.Time
-	DeliveredAt  *time.Time
+	ID            uuid.UUID
+	OrderID       uuid.UUID
+	ClientID      uuid.UUID
+	UploadedBy    uuid.UUID
+	DownloadToken *uuid.UUID
+	FilePath      string
+	FileChecksum  string
+	VerifiedBy    *uuid.UUID
+	Status        entities.ResultStatus
+	UploadedAt    time.Time
+	VerifiedAt    *time.Time
+	PublishedAt   *time.Time
+	DeliveredAt   *time.Time
 }
 
 type ResultService struct {
-	resultRepo ports.ResultRepository
-	orderRepo  ports.OrderRepository
-	storage    ports.StorageProvider
+	resultRepo      ports.ResultRepository
+	orderRepo       ports.OrderRepository
+	downloadRepo    ports.DownloadRepository
+	storage         ports.StorageProvider
+	downloadLinkTTL time.Duration
 }
 
 func NewResultService(
 	resultRepo ports.ResultRepository,
 	orderRepo ports.OrderRepository,
+	downloadRepo ports.DownloadRepository,
 	storage ports.StorageProvider,
+	downloadLinkTTL time.Duration,
 ) *ResultService {
+	if downloadLinkTTL <= 0 {
+		downloadLinkTTL = 48 * time.Hour
+	}
+
 	return &ResultService{
-		resultRepo: resultRepo,
-		orderRepo:  orderRepo,
-		storage:    storage,
+		resultRepo:      resultRepo,
+		orderRepo:       orderRepo,
+		downloadRepo:    downloadRepo,
+		storage:         storage,
+		downloadLinkTTL: downloadLinkTTL,
 	}
 }
 
@@ -96,7 +107,7 @@ func (s *ResultService) Upload(ctx context.Context, input UploadResultInput) (*R
 		return nil, err
 	}
 
-	return toResultView(result), nil
+	return toResultView(result, nil), nil
 }
 
 func (s *ResultService) List(ctx context.Context, input ListResultsInput) ([]*ResultView, int64, error) {
@@ -121,7 +132,7 @@ func (s *ResultService) List(ctx context.Context, input ListResultsInput) ([]*Re
 
 	items := make([]*ResultView, 0, len(results))
 	for _, result := range results {
-		items = append(items, toResultView(result))
+		items = append(items, toResultView(result, nil))
 	}
 
 	return items, total, nil
@@ -146,7 +157,7 @@ func (s *ResultService) Verify(ctx context.Context, resultID, chemistID uuid.UUI
 		return nil, err
 	}
 
-	return toResultView(result), nil
+	return toResultView(result, nil), nil
 }
 
 func (s *ResultService) Publish(ctx context.Context, resultID uuid.UUID) (*ResultView, error) {
@@ -155,19 +166,27 @@ func (s *ResultService) Publish(ctx context.Context, resultID uuid.UUID) (*Resul
 		return nil, err
 	}
 
-	if result.Status != entities.ResultStatusVerified {
+	switch result.Status {
+	case entities.ResultStatusVerified:
+		now := time.Now().UTC()
+		result.Status = entities.ResultStatusPublished
+		result.PublishedAt = &now
+
+		if err := s.resultRepo.Update(ctx, result); err != nil {
+			return nil, err
+		}
+	case entities.ResultStatusPublished, entities.ResultStatusDelivered:
+		// Allow retries so a missing download token can be recreated safely.
+	default:
 		return nil, domainerrors.ErrResultNotVerified
 	}
 
-	now := time.Now().UTC()
-	result.Status = entities.ResultStatusPublished
-	result.PublishedAt = &now
-
-	if err := s.resultRepo.Update(ctx, result); err != nil {
+	download, err := s.ensureDownload(ctx, result)
+	if err != nil {
 		return nil, err
 	}
 
-	return toResultView(result), nil
+	return toResultView(result, download), nil
 }
 
 func buildResultFilePath(orderNumber string) string {
@@ -179,19 +198,51 @@ func buildResultFilePath(orderNumber string) string {
 	return fmt.Sprintf("results/%s/{result_id}.pdf", normalizedOrderNumber)
 }
 
-func toResultView(result *entities.Result) *ResultView {
+func (s *ResultService) ensureDownload(ctx context.Context, result *entities.Result) (*entities.ResultDownload, error) {
+	download, err := s.downloadRepo.GetByResultID(ctx, result.ID)
+	if err == nil {
+		return download, nil
+	}
+	if !errors.Is(err, domainerrors.ErrDownloadNotFound) {
+		return nil, err
+	}
+
+	now := time.Now().UTC()
+	download = &entities.ResultDownload{
+		ID:            uuid.New(),
+		ResultID:      result.ID,
+		ClientID:      result.ClientID,
+		DownloadToken: uuid.New(),
+		MaxAttempts:   3,
+		ExpiresAt:     now.Add(s.downloadLinkTTL),
+		CreatedAt:     now,
+	}
+	if err := s.downloadRepo.Create(ctx, download); err != nil {
+		return nil, err
+	}
+
+	return download, nil
+}
+
+func toResultView(result *entities.Result, download *entities.ResultDownload) *ResultView {
+	var downloadToken *uuid.UUID
+	if download != nil {
+		downloadToken = &download.DownloadToken
+	}
+
 	return &ResultView{
-		ID:           result.ID,
-		OrderID:      result.OrderID,
-		ClientID:     result.ClientID,
-		UploadedBy:   result.UploadedBy,
-		FilePath:     result.FilePath,
-		FileChecksum: result.FileChecksum,
-		VerifiedBy:   result.VerifiedBy,
-		Status:       result.Status,
-		UploadedAt:   result.UploadedAt,
-		VerifiedAt:   result.VerifiedAt,
-		PublishedAt:  result.PublishedAt,
-		DeliveredAt:  result.DeliveredAt,
+		ID:            result.ID,
+		OrderID:       result.OrderID,
+		ClientID:      result.ClientID,
+		UploadedBy:    result.UploadedBy,
+		DownloadToken: downloadToken,
+		FilePath:      result.FilePath,
+		FileChecksum:  result.FileChecksum,
+		VerifiedBy:    result.VerifiedBy,
+		Status:        result.Status,
+		UploadedAt:    result.UploadedAt,
+		VerifiedAt:    result.VerifiedAt,
+		PublishedAt:   result.PublishedAt,
+		DeliveredAt:   result.DeliveredAt,
 	}
 }

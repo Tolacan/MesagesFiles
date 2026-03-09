@@ -19,6 +19,7 @@ func Setup(
 	catalogHandler *handlers.CatalogHandler,
 	orderHandler *handlers.OrderHandler,
 	resultHandler *handlers.ResultHandler,
+	downloadHandler *handlers.DownloadHandler,
 	jwtManager *jwtutil.Manager,
 ) {
 	app.Use(middleware.RequestID())
@@ -59,4 +60,8 @@ func Setup(
 	results.Get("", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleChemist), resultHandler.List)
 	results.Post("/:id/verify", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleChemist), resultHandler.Verify)
 	results.Post("/:id/publish", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleChemist), resultHandler.Publish)
+
+	download := api.Group("/download")
+	download.Get("/:token", downloadHandler.Initiate)
+	download.Post("/:token/verify", downloadHandler.Verify)
 }
