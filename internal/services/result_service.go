@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/rs/zerolog/log"
 
 	"github.com/lab-api/lab-api/internal/domain/entities"
 	domainerrors "github.com/lab-api/lab-api/internal/domain/errors"
@@ -49,6 +50,7 @@ type ResultService struct {
 	downloadRepo    ports.DownloadRepository
 	storage         ports.StorageProvider
 	downloadLinkTTL time.Duration
+	notifier        *NotificationService
 }
 
 func NewResultService(
@@ -57,6 +59,7 @@ func NewResultService(
 	downloadRepo ports.DownloadRepository,
 	storage ports.StorageProvider,
 	downloadLinkTTL time.Duration,
+	notifier *NotificationService,
 ) *ResultService {
 	if downloadLinkTTL <= 0 {
 		downloadLinkTTL = 48 * time.Hour
@@ -68,6 +71,7 @@ func NewResultService(
 		downloadRepo:    downloadRepo,
 		storage:         storage,
 		downloadLinkTTL: downloadLinkTTL,
+		notifier:        notifier,
 	}
 }
 
@@ -184,6 +188,33 @@ func (s *ResultService) Publish(ctx context.Context, resultID uuid.UUID) (*Resul
 	download, err := s.ensureDownload(ctx, result)
 	if err != nil {
 		return nil, err
+	}
+
+	if s.notifier != nil && download != nil {
+		orderNumber := result.OrderID.String()
+		if order, orderErr := s.orderRepo.GetByID(ctx, result.OrderID); orderErr != nil {
+			log.Error().
+				Err(orderErr).
+				Str("result_id", result.ID.String()).
+				Str("order_id", result.OrderID.String()).
+				Msg("failed to resolve order number for result ready notification")
+		} else {
+			orderNumber = order.OrderNumber
+		}
+
+		go func(clientID, resultID uuid.UUID, currentOrderNumber string, token uuid.UUID) {
+			notificationCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			if notifyErr := s.notifier.NotifyResultReady(notificationCtx, clientID, resultID, currentOrderNumber, token); notifyErr != nil {
+				log.Error().
+					Err(notifyErr).
+					Str("client_id", clientID.String()).
+					Str("result_id", resultID.String()).
+					Str("download_token", token.String()).
+					Msg("failed to send result ready whatsapp notification")
+			}
+		}(result.ClientID, result.ID, orderNumber, download.DownloadToken)
 	}
 
 	return toResultView(result, download), nil

@@ -20,6 +20,7 @@ func Setup(
 	orderHandler *handlers.OrderHandler,
 	resultHandler *handlers.ResultHandler,
 	downloadHandler *handlers.DownloadHandler,
+	webhookHandler *handlers.WebhookHandler,
 	jwtManager *jwtutil.Manager,
 ) {
 	app.Use(middleware.RequestID())
@@ -41,6 +42,7 @@ func Setup(
 	clients.Get("/:id", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleChemist, entities.AdminRoleReceptionist), clientHandler.GetByID)
 	clients.Put("/:id", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleReceptionist), clientHandler.Update)
 	clients.Patch("/:id/suspend", middleware.RequireRoles(entities.AdminRoleSuperAdmin), clientHandler.Suspend)
+	clients.Post("/:id/resend-optin", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleReceptionist), clientHandler.ResendOptIn)
 
 	catalog := api.Group("/catalog", middleware.AuthRequired(jwtManager))
 	catalog.Get("", middleware.RequireRoles(entities.AdminRoleSuperAdmin, entities.AdminRoleChemist, entities.AdminRoleReceptionist), catalogHandler.List)
@@ -64,4 +66,12 @@ func Setup(
 	download := api.Group("/download")
 	download.Get("/:token", downloadHandler.Initiate)
 	download.Post("/:token/verify", downloadHandler.Verify)
+
+	webhooks := api.Group(
+		"/webhooks/twilio",
+		middleware.TwilioSignatureValidation(cfg.TwilioAuthToken, cfg.IsDevelopment()),
+	)
+	webhooks.Post("", webhookHandler.Incoming)
+	webhooks.Post("/status", webhookHandler.Status)
+	webhooks.Post("/incoming", webhookHandler.Incoming)
 }

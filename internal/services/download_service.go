@@ -39,6 +39,7 @@ type DownloadService struct {
 	verificationCodeTTL  time.Duration
 	downloadURLTTL       time.Duration
 	exposeDebugCodeInAPI bool
+	notifier             *NotificationService
 }
 
 func NewDownloadService(
@@ -48,6 +49,7 @@ func NewDownloadService(
 	verificationCodeTTL time.Duration,
 	downloadURLTTL time.Duration,
 	exposeDebugCodeInAPI bool,
+	notifier *NotificationService,
 ) *DownloadService {
 	if verificationCodeTTL <= 0 {
 		verificationCodeTTL = 10 * time.Minute
@@ -63,6 +65,7 @@ func NewDownloadService(
 		verificationCodeTTL:  verificationCodeTTL,
 		downloadURLTTL:       downloadURLTTL,
 		exposeDebugCodeInAPI: exposeDebugCodeInAPI,
+		notifier:             notifier,
 	}
 }
 
@@ -98,6 +101,21 @@ func (s *DownloadService) Initiate(ctx context.Context, token uuid.UUID, ipAddre
 	}
 	if s.exposeDebugCodeInAPI {
 		view.DebugCode = code
+	}
+
+	if s.notifier != nil {
+		go func(clientID uuid.UUID, resultID uuid.UUID, verificationCode string) {
+			notificationCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+
+			if notifyErr := s.notifier.SendDownloadCode(notificationCtx, clientID, &resultID, verificationCode); notifyErr != nil {
+				log.Error().
+					Err(notifyErr).
+					Str("client_id", clientID.String()).
+					Str("result_id", resultID.String()).
+					Msg("failed to send whatsapp download code")
+			}
+		}(download.ClientID, download.ResultID, code)
 	}
 
 	return view, nil

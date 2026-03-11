@@ -60,6 +60,10 @@ El `access_token` se obtiene de los endpoints `/auth/login` o `/auth/refresh`.
 | `FORBIDDEN` | 403 | Rol sin permisos para esta acción |
 | `INVALID_BODY` | 400 | Body no parseable |
 | `VALIDATION_ERROR` | 400 | Campo inválido (ver `message`) |
+| `WHATSAPP_NOT_VERIFIED` | 422 | El cliente no ha confirmado su opt-in de WhatsApp |
+| `WHATSAPP_SANDBOX_NOT_JOINED` | 422 | El número destino no se ha unido al sandbox de Twilio |
+| `WHATSAPP_DAILY_LIMIT_EXCEEDED` | 429 | La cuenta Twilio alcanzó su límite diario de mensajes |
+| `WHATSAPP_PROVIDER_ERROR` | 502 | Twilio rechazó o no pudo procesar el envío |
 | `INTERNAL_ERROR` | 500 | Error inesperado del servidor |
 
 ---
@@ -200,6 +204,7 @@ Rota el refresh token. El token anterior queda invalidado.
 | Ver cliente por ID | ✅ | ✅ | ✅ |
 | Actualizar cliente | ✅ | ❌ | ✅ |
 | Suspender cliente | ✅ | ❌ | ❌ |
+| Reenviar opt-in WhatsApp | ✅ | ❌ | ✅ |
 
 ---
 
@@ -325,6 +330,7 @@ Devuelve el detalle de un cliente por UUID.
 Actualiza todos los datos editables del cliente. Vuelve a cifrar el teléfono y el ID de gobierno.
 
 > Si el `phone_number` cambia, se verifica que no esté ya registrado por otro cliente.
+> Si el `phone_number` cambia, también se reinicia el consentimiento de WhatsApp: `whatsapp_verified = false` y `whatsapp_opted_in_at = null`.
 
 **Path param:** `id` — UUID del cliente
 
@@ -369,6 +375,45 @@ Suspende al cliente (`status → suspended`). Solo `superadmin`.
 |---|---|---|
 | `CLIENT_NOT_FOUND` | 404 | No existe cliente con ese ID |
 | `FORBIDDEN` | 403 | Rol sin permiso para suspender |
+
+---
+
+### POST /clients/:id/resend-optin
+
+Reenvía al cliente la plantilla de consentimiento de WhatsApp para que confirme su opt-in respondiendo `SI`.
+
+**Path param:** `id` — UUID del cliente
+
+**Body:** ninguno
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "message": "Opt-in WhatsApp reenviado correctamente"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Notas**
+
+- Si Twilio no está configurado en el entorno, el endpoint responde exitosamente pero solo registra una advertencia en logs.
+- Cuando el cliente responde `SI` al mensaje entrante, `whatsapp_verified` pasa a `true` y `status` a `verified` si el cliente no está suspendido.
+- Si el cliente ya estaba verificado para ese mismo número, Twilio puede reenviar el webhook y el backend responde de forma idempotente.
+- En sandbox de Twilio, el número destino debe haberse unido previamente al sandbox.
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `CLIENT_NOT_FOUND` | 404 | No existe cliente con ese ID |
+| `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
+| `FORBIDDEN` | 403 | Rol sin permiso para ejecutar la acción |
+| `WHATSAPP_SANDBOX_NOT_JOINED` | 422 | El número todavía no se unió al sandbox de WhatsApp |
+| `WHATSAPP_DAILY_LIMIT_EXCEEDED` | 429 | Twilio alcanzó el límite diario de la cuenta |
+| `WHATSAPP_PROVIDER_ERROR` | 502 | Error devuelto por Twilio al intentar enviar |
 
 ---
 
@@ -741,7 +786,8 @@ Actualiza el estado general de la orden.
 1. `POST /results` crea el resultado en estado `draft`.
 2. `POST /results/:id/verify` cambia a `verified`.
 3. `POST /results/:id/publish` cambia a `published` y genera `download_token`.
-4. Cuando el paciente descarga correctamente el PDF, el resultado pasa a `delivered`.
+4. Al publicar, el backend intenta enviar una notificación de WhatsApp con el enlace de descarga al cliente verificado.
+5. Cuando el paciente descarga correctamente el PDF, el resultado pasa a `delivered`.
 
 ### Reglas importantes
 
@@ -893,6 +939,7 @@ Verifica un resultado en estado `draft`. Debe hacerlo un químico distinto al up
 Publica un resultado verificado y asegura la existencia de un `download_token` para la descarga pública.
 
 > Si el resultado ya estaba `published` o `delivered`, el endpoint puede reutilizarse para recuperar el `download_token`.
+> Si Twilio está configurado y el cliente ya confirmó su opt-in, el backend dispara una notificación de WhatsApp en segundo plano.
 
 **Path param:** `id` — UUID del resultado
 
@@ -920,6 +967,11 @@ Publica un resultado verificado y asegura la existencia de un `download_token` p
 | `RESULT_NOT_VERIFIED` | 422 | El resultado debe estar verificado antes de publicar |
 | `VALIDATION_ERROR` | 400 | El `id` no es un UUID válido |
 
+**Notas frontend**
+
+- El endpoint devuelve `200` aunque la notificación de WhatsApp se ejecute en segundo plano.
+- Si Twilio falla, el resultado sigue publicado; el error del proveedor se registra en backend y puede verse reflejado después en `whatsapp_messages` o callbacks de estado.
+
 ---
 
 ## Download
@@ -943,6 +995,8 @@ Publica un resultado verificado y asegura la existencia de un `download_token` p
 - Una vez usado correctamente, el link queda invalidado.
 - En desarrollo, la respuesta de inicio incluye `debug_code`.
 - En producción, `debug_code` no debe estar presente; el código se enviará por WhatsApp.
+- Si el cliente no ha confirmado su opt-in de WhatsApp, el envío del código puede fallar y el usuario no recibirá el mensaje hasta completar el consentimiento.
+- El inicio de descarga no falla si Twilio rechaza el envío del código; el backend sigue devolviendo `200` y el error queda del lado del proveedor/logs.
 
 ---
 
@@ -1029,6 +1083,85 @@ Valida el código de 6 dígitos y devuelve una URL firmada temporal para descarg
 | `MAX_ATTEMPTS` | 429 | Se alcanzó el máximo de intentos |
 
 ---
+## Webhooks Twilio / WhatsApp
+
+> Estos endpoints no usan `Authorization`. En producción deben ser invocados por Twilio y validar la firma `X-Twilio-Signature`.
+> Para compatibilidad operativa, el backend acepta webhook entrante tanto en `POST /webhooks/twilio` como en `POST /webhooks/twilio/incoming`.
+
+### Flujo de opt-in
+
+1. El personal del laboratorio llama `POST /clients/:id/resend-optin`.
+2. Twilio entrega la plantilla al paciente.
+3. El paciente responde `SI` desde WhatsApp. El backend también tolera variantes como `Sí`, `si!` o mayúsculas/minúsculas.
+4. Twilio envía el webhook entrante al backend.
+5. El backend marca `whatsapp_verified = true` y guarda `whatsapp_opted_in_at`.
+
+### POST /webhooks/twilio/status
+
+Recibe callbacks de estado de entrega para mensajes salientes de WhatsApp.
+
+**Content-Type**
+```http
+application/x-www-form-urlencoded
+```
+
+**Campos principales**
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `MessageSid` | string | SID del mensaje en Twilio |
+| `MessageStatus` | string | Estado reportado por Twilio |
+| `ErrorCode` | string | Código de error Twilio, si aplica |
+| `ErrorMessage` | string | Mensaje descriptivo del error, si aplica |
+
+**Respuesta 204**
+
+Sin body.
+
+**Notas**
+
+- Si Twilio reintenta un callback para un `MessageSid` desconocido, el backend responde `204` y lo ignora.
+
+### POST /webhooks/twilio
+
+Alias funcional del webhook entrante. Puede usarse cuando la consola de Twilio esté configurada con la URL base del grupo en lugar de `/incoming`.
+
+### POST /webhooks/twilio/incoming
+
+Recibe mensajes entrantes de WhatsApp. Actualmente se usa para confirmar opt-in cuando el cuerpo del mensaje es `SI`.
+
+**Content-Type**
+```http
+application/x-www-form-urlencoded
+```
+
+**Campos principales**
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `MessageSid` | string | SID del mensaje entrante |
+| `From` | string | Número origen en formato `whatsapp:+52...` |
+| `Body` | string | Texto recibido |
+
+**Respuesta 200**
+
+Devuelve TwiML XML con el mensaje de confirmación o instrucción para el paciente.
+
+**Comportamiento**
+
+- Si el número no existe en la base, el backend responde un TwiML informativo y no falla.
+- Si el número ya estaba verificado, el backend responde un TwiML confirmando que ya estaba activo.
+- Si el mensaje no representa consentimiento, el backend responde un TwiML pidiendo contestar `SI`.
+
+**Ejemplo**
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<Response>
+  <Message>Laboratorio XYZ: tu numero ha sido verificado correctamente para recibir mensajes por WhatsApp.</Message>
+</Response>
+```
+
+---
 ## Modelos de referencia
 
 ### Client
@@ -1096,6 +1229,25 @@ Valida el código de 6 dígitos y devuelve una URL firmada temporal para descarg
 |---|---|---|
 | `download_url` | string | URL firmada temporal para descargar el PDF |
 | `expires_at` | string (ISO 8601) | Expiración de la URL firmada |
+
+### WhatsAppMessage
+
+| Campo | Tipo | Descripción |
+|---|---|---|
+| `id` | string (UUID) | Identificador único del registro |
+| `client_id` | string (UUID) | Cliente relacionado |
+| `result_id` | string (UUID) \| null | Resultado relacionado, si aplica |
+| `message_sid` | string \| null | SID del mensaje en Twilio |
+| `template_type` | string | `verification_optin` \| `result_notification` \| `download_code` |
+| `status` | string | `queued` \| `sent` \| `delivered` \| `read` \| `failed` |
+| `error_code` | string \| null | Código de error reportado por Twilio |
+| `error_message` | string \| null | Descripción del error |
+| `sent_at` | string (ISO 8601) \| null | Fecha de envío |
+| `delivered_at` | string (ISO 8601) \| null | Fecha de entrega |
+| `read_at` | string (ISO 8601) \| null | Fecha de lectura |
+| `cost` | number \| null | Costo reportado del mensaje, si se almacena |
+| `created_at` | string (ISO 8601) | Fecha de creación del registro |
+
 ### Order
 
 | Campo | Tipo | Descripción |

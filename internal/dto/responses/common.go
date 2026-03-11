@@ -23,3 +23,7 @@ type ErrorResponse struct {
 	Details   any    `json:"details,omitempty"`
 	RequestID string `json:"request_id"`
 }
+
+type MessageResponse struct {
+	Message string `json:"message"`
+}

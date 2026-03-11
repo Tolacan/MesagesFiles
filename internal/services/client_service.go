@@ -152,12 +152,21 @@ func (s *ClientService) Update(ctx context.Context, id uuid.UUID, input UpdateCl
 		return nil, err
 	}
 
+	phoneChanged := client.PhoneNumberHash != payload.phoneHash
+
 	client.FullName = payload.fullName
 	client.PhoneNumberEncrypted = payload.phoneNumberEncrypted
 	client.PhoneNumberHash = payload.phoneHash
 	client.DateOfBirth = payload.dateOfBirth
 	client.GovernmentIDEncrypted = payload.governmentIDEncrypted
 	client.Email = payload.email
+	if phoneChanged {
+		client.WhatsAppVerified = false
+		client.WhatsAppOptedInAt = nil
+		if client.Status != entities.ClientStatusSuspended {
+			client.Status = entities.ClientStatusPending
+		}
+	}
 	client.UpdatedAt = time.Now().UTC()
 
 	if err := s.clientRepo.Update(ctx, client); err != nil {

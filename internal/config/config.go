@@ -2,8 +2,10 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/joho/godotenv"
@@ -87,6 +89,46 @@ func (c *Config) IsDevelopment() bool {
 	return c.ServerEnv == "development"
 }
 
+func (c *Config) IsTwilioEnabled() bool {
+	requiredValues := []string{
+		c.TwilioAccountSID,
+		c.TwilioAuthToken,
+		c.TwilioWhatsAppFrom,
+		c.TwilioResultTemplateSID,
+		c.TwilioCodeTemplateSID,
+		c.TwilioOptInTemplateSID,
+		c.TwilioWebhookURL,
+	}
+
+	for _, value := range requiredValues {
+		if strings.TrimSpace(value) == "" {
+			return false
+		}
+	}
+
+	return true
+}
+
+func (c *Config) hasAnyTwilioConfig() bool {
+	values := []string{
+		c.TwilioAccountSID,
+		c.TwilioAuthToken,
+		c.TwilioWhatsAppFrom,
+		c.TwilioResultTemplateSID,
+		c.TwilioCodeTemplateSID,
+		c.TwilioOptInTemplateSID,
+		c.TwilioWebhookURL,
+	}
+
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (c *Config) Validate() error {
 	if c.DatabaseURL == "" {
 		return fmt.Errorf("DATABASE_URL is required")
@@ -96,6 +138,38 @@ func (c *Config) Validate() error {
 	}
 	if c.JWTSecret == "" {
 		return fmt.Errorf("JWT_SECRET is required")
+	}
+	if c.hasAnyTwilioConfig() && !c.IsTwilioEnabled() {
+		missing := make([]string, 0, 7)
+		if strings.TrimSpace(c.TwilioAccountSID) == "" {
+			missing = append(missing, "TWILIO_ACCOUNT_SID")
+		}
+		if strings.TrimSpace(c.TwilioAuthToken) == "" {
+			missing = append(missing, "TWILIO_AUTH_TOKEN")
+		}
+		if strings.TrimSpace(c.TwilioWhatsAppFrom) == "" {
+			missing = append(missing, "TWILIO_WHATSAPP_FROM")
+		}
+		if strings.TrimSpace(c.TwilioResultTemplateSID) == "" {
+			missing = append(missing, "TWILIO_RESULT_TEMPLATE_SID")
+		}
+		if strings.TrimSpace(c.TwilioCodeTemplateSID) == "" {
+			missing = append(missing, "TWILIO_CODE_TEMPLATE_SID")
+		}
+		if strings.TrimSpace(c.TwilioOptInTemplateSID) == "" {
+			missing = append(missing, "TWILIO_OPTIN_TEMPLATE_SID")
+		}
+		if strings.TrimSpace(c.TwilioWebhookURL) == "" {
+			missing = append(missing, "TWILIO_WEBHOOK_URL")
+		}
+
+		return fmt.Errorf("twilio configuration is incomplete; missing: %s", strings.Join(missing, ", "))
+	}
+	if strings.TrimSpace(c.TwilioWebhookURL) != "" {
+		parsed, err := url.Parse(strings.TrimSpace(c.TwilioWebhookURL))
+		if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+			return fmt.Errorf("TWILIO_WEBHOOK_URL must be an absolute URL")
+		}
 	}
 	return nil
 }

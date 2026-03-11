@@ -47,4 +47,65 @@ func TestValidate(t *testing.T) {
 		}
 		assert.Error(t, cfg.Validate())
 	})
+
+	t.Run("allows twilio disabled when empty", func(t *testing.T) {
+		cfg := &Config{
+			DatabaseURL: "postgresql://localhost:5432/testdb",
+			RedisURL:    "redis://localhost:6379",
+			JWTSecret:   "test-secret",
+		}
+
+		assert.NoError(t, cfg.Validate())
+		assert.False(t, cfg.IsTwilioEnabled())
+	})
+
+	t.Run("rejects partial twilio config", func(t *testing.T) {
+		cfg := &Config{
+			DatabaseURL:             "postgresql://localhost:5432/testdb",
+			RedisURL:                "redis://localhost:6379",
+			JWTSecret:               "test-secret",
+			TwilioAccountSID:        "AC123",
+			TwilioAuthToken:         "secret",
+			TwilioWhatsAppFrom:      "whatsapp:+521234567890",
+			TwilioResultTemplateSID: "HX-result",
+		}
+
+		assert.Error(t, cfg.Validate())
+		assert.False(t, cfg.IsTwilioEnabled())
+	})
+
+	t.Run("accepts full twilio config", func(t *testing.T) {
+		cfg := &Config{
+			DatabaseURL:             "postgresql://localhost:5432/testdb",
+			RedisURL:                "redis://localhost:6379",
+			JWTSecret:               "test-secret",
+			TwilioAccountSID:        "AC123",
+			TwilioAuthToken:         "secret",
+			TwilioWhatsAppFrom:      "whatsapp:+521234567890",
+			TwilioResultTemplateSID: "HX-result",
+			TwilioCodeTemplateSID:   "HX-code",
+			TwilioOptInTemplateSID:  "HX-optin",
+			TwilioWebhookURL:        "https://example.com/api/v1/webhooks/twilio",
+		}
+
+		assert.NoError(t, cfg.Validate())
+		assert.True(t, cfg.IsTwilioEnabled())
+	})
+
+	t.Run("rejects invalid twilio webhook url", func(t *testing.T) {
+		cfg := &Config{
+			DatabaseURL:             "postgresql://localhost:5432/testdb",
+			RedisURL:                "redis://localhost:6379",
+			JWTSecret:               "test-secret",
+			TwilioAccountSID:        "AC123",
+			TwilioAuthToken:         "secret",
+			TwilioWhatsAppFrom:      "whatsapp:+521234567890",
+			TwilioResultTemplateSID: "HX-result",
+			TwilioCodeTemplateSID:   "HX-code",
+			TwilioOptInTemplateSID:  "HX-optin",
+			TwilioWebhookURL:        "/api/v1/webhooks/twilio",
+		}
+
+		assert.Error(t, cfg.Validate())
+	})
 }

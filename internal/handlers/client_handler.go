@@ -14,10 +14,14 @@ import (
 
 type ClientHandler struct {
 	clientService *services.ClientService
+	notifier      *services.NotificationService
 }
 
-func NewClientHandler(clientService *services.ClientService) *ClientHandler {
-	return &ClientHandler{clientService: clientService}
+func NewClientHandler(clientService *services.ClientService, notifier *services.NotificationService) *ClientHandler {
+	return &ClientHandler{
+		clientService: clientService,
+		notifier:      notifier,
+	}
 }
 
 func (h *ClientHandler) Create(c *fiber.Ctx) error {
@@ -147,6 +151,29 @@ func (h *ClientHandler) Suspend(c *fiber.Ctx) error {
 	return c.JSON(responses.APIResponse[responses.ClientResponse]{
 		Success:   true,
 		Data:      toClientResponse(client),
+		RequestID: requestIDFromContext(c),
+	})
+}
+
+func (h *ClientHandler) ResendOptIn(c *fiber.Ctx) error {
+	id, err := parseClientID(c.Params("id"))
+	if err != nil {
+		return err
+	}
+
+	if h.notifier == nil {
+		return domainerrors.NewDomainError("NOT_IMPLEMENTED", "whatsapp notifications are not configured", fiber.StatusNotImplemented)
+	}
+
+	if err := h.notifier.SendOptInRequest(c.UserContext(), id); err != nil {
+		return err
+	}
+
+	return c.JSON(responses.APIResponse[responses.MessageResponse]{
+		Success: true,
+		Data: responses.MessageResponse{
+			Message: "Opt-in WhatsApp reenviado correctamente",
+		},
 		RequestID: requestIDFromContext(c),
 	})
 }

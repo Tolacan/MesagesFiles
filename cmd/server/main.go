@@ -16,6 +16,7 @@ import (
 	cryptoprovider "github.com/lab-api/lab-api/internal/infrastructure/crypto"
 	"github.com/lab-api/lab-api/internal/infrastructure/database"
 	"github.com/lab-api/lab-api/internal/infrastructure/database/repositories"
+	messagingprovider "github.com/lab-api/lab-api/internal/infrastructure/messaging"
 	storageprovider "github.com/lab-api/lab-api/internal/infrastructure/storage"
 	"github.com/lab-api/lab-api/internal/middleware"
 	"github.com/lab-api/lab-api/internal/router"
@@ -64,28 +65,48 @@ func main() {
 	orderRepo := repositories.NewOrderRepository(dbPool)
 	resultRepo := repositories.NewResultRepository(dbPool)
 	downloadRepo := repositories.NewDownloadRepository(dbPool)
+	waMessageRepo := repositories.NewWhatsAppMessageRepository(dbPool)
 
 	adminUserRepo := repositories.NewAdminUserRepository(dbPool)
 	refreshTokenRepo := repositories.NewRefreshTokenRepository(dbPool)
 	storage := storageprovider.NewSupabaseStorage(cfg.SupabaseURL, cfg.SupabaseServiceKey, cfg.SupabaseBucket)
+	twilioProvider := messagingprovider.NewTwilioProvider(
+		cfg.TwilioAccountSID,
+		cfg.TwilioAuthToken,
+		cfg.TwilioWhatsAppFrom,
+		cfg.TwilioResultTemplateSID,
+		cfg.TwilioCodeTemplateSID,
+		cfg.TwilioOptInTemplateSID,
+		cfg.TwilioWebhookURL,
+	)
+	notificationService := services.NewNotificationService(
+		twilioProvider,
+		waMessageRepo,
+		clientRepo,
+		cryptoProvider,
+		cfg.LabName,
+		cfg.DownloadBaseURL,
+		cfg.IsTwilioEnabled(),
+	)
 	clientService := services.NewClientService(clientRepo, cryptoProvider)
 	catalogService := services.NewCatalogService(catalogRepo)
 	orderService := services.NewOrderService(orderRepo, clientRepo, catalogRepo)
-	resultService := services.NewResultService(resultRepo, orderRepo, downloadRepo, storage, cfg.DownloadLinkTTL)
-	downloadService := services.NewDownloadService(downloadRepo, resultRepo, storage, cfg.VerificationCodeTTL, 5*time.Minute, cfg.IsDevelopment())
+	resultService := services.NewResultService(resultRepo, orderRepo, downloadRepo, storage, cfg.DownloadLinkTTL, notificationService)
+	downloadService := services.NewDownloadService(downloadRepo, resultRepo, storage, cfg.VerificationCodeTTL, 5*time.Minute, cfg.IsDevelopment(), notificationService)
 	authService := services.NewAuthService(adminUserRepo, refreshTokenRepo, jwtManager)
-	clientHandler := handlers.NewClientHandler(clientService)
+	clientHandler := handlers.NewClientHandler(clientService, notificationService)
 	catalogHandler := handlers.NewCatalogHandler(catalogService)
 	orderHandler := handlers.NewOrderHandler(orderService)
 	resultHandler := handlers.NewResultHandler(resultService)
 	downloadHandler := handlers.NewDownloadHandler(downloadService)
 	authHandler := handlers.NewAuthHandler(authService)
+	webhookHandler := handlers.NewWebhookHandler(notificationService)
 
 	app := fiber.New(fiber.Config{
 		ErrorHandler: middleware.ErrorHandler,
 		AppName:      "Lab API v1.0.0",
 	})
-	router.Setup(app, cfg, healthHandler, authHandler, clientHandler, catalogHandler, orderHandler, resultHandler, downloadHandler, jwtManager)
+	router.Setup(app, cfg, healthHandler, authHandler, clientHandler, catalogHandler, orderHandler, resultHandler, downloadHandler, webhookHandler, jwtManager)
 
 	go func() {
 		if err := app.Listen(":" + cfg.ServerPort); err != nil {
