@@ -21,6 +21,7 @@ type CreateClientInput struct {
 	DateOfBirth  string
 	GovernmentID string
 	Email        string
+	Actor        AuditActor
 }
 
 type UpdateClientInput struct {
@@ -29,6 +30,7 @@ type UpdateClientInput struct {
 	DateOfBirth  string
 	GovernmentID string
 	Email        string
+	Actor        AuditActor
 }
 
 type ListClientsInput struct {
@@ -55,12 +57,14 @@ type ClientView struct {
 type ClientService struct {
 	clientRepo ports.ClientRepository
 	crypto     ports.CryptoProvider
+	audit      *AuditService
 }
 
-func NewClientService(clientRepo ports.ClientRepository, crypto ports.CryptoProvider) *ClientService {
+func NewClientService(clientRepo ports.ClientRepository, crypto ports.CryptoProvider, audit *AuditService) *ClientService {
 	return &ClientService{
 		clientRepo: clientRepo,
 		crypto:     crypto,
+		audit:      audit,
 	}
 }
 
@@ -96,6 +100,10 @@ func (s *ClientService) Create(ctx context.Context, input CreateClientInput) (*C
 	if err := s.clientRepo.Create(ctx, client); err != nil {
 		return nil, err
 	}
+
+	safeAuditLog(ctx, s.audit, input.Actor, "client.created", "client", &client.ID, map[string]any{
+		"status": client.Status,
+	})
 
 	return s.toClientView(client)
 }
@@ -173,10 +181,15 @@ func (s *ClientService) Update(ctx context.Context, id uuid.UUID, input UpdateCl
 		return nil, err
 	}
 
+	safeAuditLog(ctx, s.audit, input.Actor, "client.updated", "client", &client.ID, map[string]any{
+		"status":            client.Status,
+		"whatsapp_verified": client.WhatsAppVerified,
+	})
+
 	return s.toClientView(client)
 }
 
-func (s *ClientService) Suspend(ctx context.Context, id uuid.UUID) (*ClientView, error) {
+func (s *ClientService) Suspend(ctx context.Context, id uuid.UUID, actor AuditActor) (*ClientView, error) {
 	client, err := s.clientRepo.GetByID(ctx, id)
 	if err != nil {
 		return nil, err
@@ -187,6 +200,10 @@ func (s *ClientService) Suspend(ctx context.Context, id uuid.UUID) (*ClientView,
 	if err := s.clientRepo.Update(ctx, client); err != nil {
 		return nil, err
 	}
+
+	safeAuditLog(ctx, s.audit, actor, "client.suspended", "client", &client.ID, map[string]any{
+		"status": client.Status,
+	})
 
 	return s.toClientView(client)
 }

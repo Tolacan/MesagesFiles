@@ -40,6 +40,7 @@ type DownloadService struct {
 	downloadURLTTL       time.Duration
 	exposeDebugCodeInAPI bool
 	notifier             *NotificationService
+	audit                *AuditService
 }
 
 func NewDownloadService(
@@ -50,6 +51,7 @@ func NewDownloadService(
 	downloadURLTTL time.Duration,
 	exposeDebugCodeInAPI bool,
 	notifier *NotificationService,
+	audit *AuditService,
 ) *DownloadService {
 	if verificationCodeTTL <= 0 {
 		verificationCodeTTL = 10 * time.Minute
@@ -66,10 +68,11 @@ func NewDownloadService(
 		downloadURLTTL:       downloadURLTTL,
 		exposeDebugCodeInAPI: exposeDebugCodeInAPI,
 		notifier:             notifier,
+		audit:                audit,
 	}
 }
 
-func (s *DownloadService) Initiate(ctx context.Context, token uuid.UUID, ipAddress string) (*DownloadInitView, error) {
+func (s *DownloadService) Initiate(ctx context.Context, token uuid.UUID, ipAddress, userAgent string) (*DownloadInitView, error) {
 	download, err := s.downloadRepo.GetByToken(ctx, token)
 	if err != nil {
 		return nil, err
@@ -118,10 +121,20 @@ func (s *DownloadService) Initiate(ctx context.Context, token uuid.UUID, ipAddre
 		}(download.ClientID, download.ResultID, code)
 	}
 
+	safeAuditLog(ctx, s.audit, AuditActor{
+		UserID:    uuid.Nil,
+		UserType:  auditUserTypeSystem,
+		IPAddress: ipAddress,
+		UserAgent: userAgent,
+	}, "download.initiated", "result_download", &download.ID, map[string]any{
+		"result_id": download.ResultID.String(),
+		"token":     download.DownloadToken.String(),
+	})
+
 	return view, nil
 }
 
-func (s *DownloadService) Verify(ctx context.Context, token uuid.UUID, code, ipAddress string) (*DownloadVerifyView, error) {
+func (s *DownloadService) Verify(ctx context.Context, token uuid.UUID, code, ipAddress, userAgent string) (*DownloadVerifyView, error) {
 	download, err := s.downloadRepo.GetByToken(ctx, token)
 	if err != nil {
 		return nil, err
@@ -197,6 +210,16 @@ func (s *DownloadService) Verify(ctx context.Context, token uuid.UUID, code, ipA
 				Msg("failed to mark result as delivered after successful download")
 		}
 	}
+
+	safeAuditLog(ctx, s.audit, AuditActor{
+		UserID:    uuid.Nil,
+		UserType:  auditUserTypeSystem,
+		IPAddress: ipAddress,
+		UserAgent: userAgent,
+	}, "download.verified", "result_download", &download.ID, map[string]any{
+		"result_id":    download.ResultID.String(),
+		"download_url": downloadURL,
+	})
 
 	return &DownloadVerifyView{
 		DownloadURL: downloadURL,

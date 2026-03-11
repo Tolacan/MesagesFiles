@@ -25,7 +25,7 @@ func (h *DownloadHandler) Initiate(c *fiber.Ctx) error {
 		return err
 	}
 
-	result, err := h.downloadService.Initiate(c.UserContext(), token, c.IP())
+	result, err := h.downloadService.Initiate(c.UserContext(), token, c.IP(), c.Get(fiber.HeaderUserAgent))
 	if err != nil {
 		return err
 	}
@@ -57,7 +57,7 @@ func (h *DownloadHandler) Verify(c *fiber.Ctx) error {
 		return domainerrors.NewDomainError("VALIDATION_ERROR", "code is required", fiber.StatusBadRequest)
 	}
 
-	result, err := h.downloadService.Verify(c.UserContext(), token, req.Code, c.IP())
+	result, err := h.downloadService.Verify(c.UserContext(), token, req.Code, c.IP(), c.Get(fiber.HeaderUserAgent))
 	if err != nil {
 		return err
 	}

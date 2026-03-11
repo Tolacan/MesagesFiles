@@ -2,6 +2,7 @@ package ports
 
 import (
 	"context"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -19,6 +20,19 @@ type ClientFilter struct {
 	PhoneHash string
 }
 
+type AdminUserFilter struct {
+	Role     *entities.AdminRole
+	IsActive *bool
+}
+
+type AuditLogFilter struct {
+	UserID     *uuid.UUID
+	Action     string
+	EntityType string
+	From       *time.Time
+	To         *time.Time
+}
+
 type ClientRepository interface {
 	Create(ctx context.Context, client *entities.Client) error
 	GetByID(ctx context.Context, id uuid.UUID) (*entities.Client, error)
@@ -32,13 +46,14 @@ type AdminUserRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*entities.AdminUser, error)
 	GetByEmail(ctx context.Context, email string) (*entities.AdminUser, error)
 	Update(ctx context.Context, user *entities.AdminUser) error
-	List(ctx context.Context, page Pagination) ([]*entities.AdminUser, int64, error)
+	List(ctx context.Context, filter AdminUserFilter, page Pagination) ([]*entities.AdminUser, int64, error)
 }
 
 type RefreshTokenRepository interface {
 	Create(ctx context.Context, token *entities.RefreshToken) error
 	GetByTokenHash(ctx context.Context, tokenHash string) (*entities.RefreshToken, error)
 	RevokeByTokenHash(ctx context.Context, tokenHash string) error
+	RevokeAllByUserID(ctx context.Context, userID uuid.UUID) error
 }
 
 type OrderRepository interface {
@@ -73,7 +88,7 @@ type DownloadRepository interface {
 
 type AuditLogRepository interface {
 	Create(ctx context.Context, log *entities.AuditLog) error
-	List(ctx context.Context, page Pagination) ([]*entities.AuditLog, int64, error)
+	List(ctx context.Context, filter AuditLogFilter, page Pagination) ([]*entities.AuditLog, int64, error)
 }
 
 type WhatsAppMessageRepository interface {

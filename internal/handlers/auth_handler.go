@@ -93,6 +93,35 @@ func (h *AuthHandler) Refresh(c *fiber.Ctx) error {
 	})
 }
 
+func (h *AuthHandler) Logout(c *fiber.Ctx) error {
+	var req requests.LogoutRequest
+	if err := c.BodyParser(&req); err != nil {
+		return domainerrors.NewDomainError("INVALID_BODY", "request body is invalid", fiber.StatusBadRequest)
+	}
+
+	userID, err := authenticatedUserID(c)
+	if err != nil {
+		return err
+	}
+
+	if err := h.authService.Logout(c.UserContext(), services.LogoutInput{
+		RefreshToken: req.RefreshToken,
+		UserID:       userID,
+		IPAddress:    c.IP(),
+		UserAgent:    c.Get(fiber.HeaderUserAgent),
+	}); err != nil {
+		return err
+	}
+
+	return c.JSON(responses.APIResponse[responses.MessageResponse]{
+		Success: true,
+		Data: responses.MessageResponse{
+			Message: "logged out successfully",
+		},
+		RequestID: requestIDFromContext(c),
+	})
+}
+
 func toAuthResponse(result *services.AuthResult) responses.AuthResponse {
 	return responses.AuthResponse{
 		User: responses.AuthUserResponse{

@@ -17,10 +17,12 @@ type CreateOrderInput struct {
 	CreatedBy      uuid.UUID
 	Notes          string
 	ItemServiceIDs []uuid.UUID
+	Actor          AuditActor
 }
 
 type UpdateOrderStatusInput struct {
 	Status string
+	Actor  AuditActor
 }
 
 type ListOrdersInput struct {
@@ -51,17 +53,20 @@ type OrderService struct {
 	orderRepo   ports.OrderRepository
 	clientRepo  ports.ClientRepository
 	catalogRepo ports.CatalogRepository
+	audit       *AuditService
 }
 
 func NewOrderService(
 	orderRepo ports.OrderRepository,
 	clientRepo ports.ClientRepository,
 	catalogRepo ports.CatalogRepository,
+	audit *AuditService,
 ) *OrderService {
 	return &OrderService{
 		orderRepo:   orderRepo,
 		clientRepo:  clientRepo,
 		catalogRepo: catalogRepo,
+		audit:       audit,
 	}
 }
 
@@ -90,6 +95,11 @@ func (s *OrderService) Create(ctx context.Context, input CreateOrderInput) (*Ord
 	if err := s.orderRepo.Create(ctx, order); err != nil {
 		return nil, err
 	}
+
+	safeAuditLog(ctx, s.audit, input.Actor, "order.created", "order", &order.ID, map[string]any{
+		"order_number": order.OrderNumber,
+		"status":       order.Status,
+	})
 
 	return toOrderView(order), nil
 }
@@ -147,6 +157,11 @@ func (s *OrderService) UpdateStatus(ctx context.Context, id uuid.UUID, input Upd
 	if err := s.orderRepo.Update(ctx, order); err != nil {
 		return nil, err
 	}
+
+	safeAuditLog(ctx, s.audit, input.Actor, "order.status_updated", "order", &order.ID, map[string]any{
+		"order_number": order.OrderNumber,
+		"status":       order.Status,
+	})
 
 	return toOrderView(order), nil
 }

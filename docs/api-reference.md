@@ -51,6 +51,31 @@ El `access_token` se obtiene de los endpoints `/auth/login` o `/auth/refresh`.
 }
 ```
 
+### Rate limiting
+
+Algunos endpoints aplican límites por ventana de tiempo. Cuando se exceden, la API responde:
+
+- HTTP `429`
+- `code: "RATE_LIMIT_EXCEEDED"`
+- Header `Retry-After` con los segundos sugeridos de espera
+- Headers informativos `X-RateLimit-Limit`, `X-RateLimit-Remaining` y `X-RateLimit-Reset`
+
+**Ejemplo**
+```json
+{
+  "success": false,
+  "code": "RATE_LIMIT_EXCEEDED",
+  "message": "rate limit exceeded",
+  "request_id": "uuid"
+}
+```
+
+**Notas frontend**
+
+- Para `429`, conviene mostrar mensaje temporal y permitir reintento automático o manual.
+- `X-RateLimit-Reset` llega en epoch seconds UTC; puede usarse para countdown en UI.
+- Los límites no son necesariamente iguales en todos los grupos de rutas.
+
 ### Códigos de error comunes
 
 | Código | HTTP | Descripción |
@@ -60,6 +85,8 @@ El `access_token` se obtiene de los endpoints `/auth/login` o `/auth/refresh`.
 | `FORBIDDEN` | 403 | Rol sin permisos para esta acción |
 | `INVALID_BODY` | 400 | Body no parseable |
 | `VALIDATION_ERROR` | 400 | Campo inválido (ver `message`) |
+| `ADMIN_USER_NOT_FOUND` | 404 | Usuario administrador no encontrado |
+| `RATE_LIMIT_EXCEEDED` | 429 | Se excedió el límite temporal de peticiones |
 | `WHATSAPP_NOT_VERIFIED` | 422 | El cliente no ha confirmado su opt-in de WhatsApp |
 | `WHATSAPP_SANDBOX_NOT_JOINED` | 422 | El número destino no se ha unido al sandbox de Twilio |
 | `WHATSAPP_DAILY_LIMIT_EXCEEDED` | 429 | La cuenta Twilio alcanzó su límite diario de mensajes |
@@ -188,6 +215,283 @@ Rota el refresh token. El token anterior queda invalidado.
 |---|---|---|
 | `TOKEN_INVALID` | 401 | Refresh token inválido o ya rotado |
 | `TOKEN_EXPIRED` | 401 | Refresh token vencido, re-login requerido |
+
+---
+
+### POST /auth/logout
+
+Revoca el `refresh_token` actual del usuario autenticado.
+
+> Requiere `Authorization: Bearer <access_token>`.
+
+**Body**
+```json
+{
+  "refresh_token": "eyJ..."
+}
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "message": "logged out successfully"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `TOKEN_INVALID` | 401 | El refresh token no pertenece al usuario autenticado o ya fue invalidado |
+| `TOKEN_EXPIRED` | 401 | El refresh token ya venció |
+
+---
+
+## Admin Users
+
+> Todos los endpoints de administración de usuarios requieren `Authorization: Bearer <token>`.
+> Solo `superadmin`.
+
+### Roles y permisos
+
+| Acción | superadmin | chemist | receptionist |
+|---|---|---|---|
+| Listar usuarios admin | ✅ | ❌ | ❌ |
+| Ver usuario admin por ID | ✅ | ❌ | ❌ |
+| Crear usuario admin | ✅ | ❌ | ❌ |
+| Actualizar usuario admin | ✅ | ❌ | ❌ |
+| Desactivar usuario admin | ✅ | ❌ | ❌ |
+
+### GET /admin/users
+
+Lista usuarios administradores con paginación y filtros opcionales.
+
+**Query params**
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `page` | int | `1` | Número de página |
+| `per_page` | int | `20` | Resultados por página (máx 100) |
+| `role` | string | — | Filtrar por `superadmin` \| `chemist` \| `receptionist` |
+| `is_active` | bool | — | Filtrar por estatus activo |
+
+**Ejemplo**
+```
+GET /admin/users?page=1&per_page=10&role=chemist&is_active=true
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "full_name": "Quimico Validador",
+      "email": "chemist.validator@example.com",
+      "role": "chemist",
+      "license_number": "CHEM-DEV-001",
+      "mfa_enabled": false,
+      "is_active": true,
+      "last_login_at": "2026-03-10T10:00:00Z",
+      "created_at": "2026-03-10T09:00:00Z",
+      "updated_at": "2026-03-10T10:00:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "per_page": 10,
+  "total_pages": 1,
+  "request_id": "uuid"
+}
+```
+
+**Notas frontend**
+
+- `license_number` puede venir vacío para roles distintos de `chemist`.
+- `last_login_at` puede ser `null` si el usuario aún no ha iniciado sesión.
+- La vista de listado puede reutilizar el mismo modelo de detalle.
+
+### POST /admin/users
+
+Crea un nuevo usuario administrador.
+
+**Body**
+```json
+{
+  "full_name": "Quimico Validador",
+  "email": "chemist.validator@example.com",
+  "password": "SuperSecret123",
+  "role": "chemist",
+  "license_number": "CHEM-DEV-001"
+}
+```
+
+**Respuesta 201** y **GET /admin/users/:id**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "uuid",
+    "full_name": "Quimico Validador",
+    "email": "chemist.validator@example.com",
+    "role": "chemist",
+    "license_number": "CHEM-DEV-001",
+    "mfa_enabled": false,
+    "is_active": true,
+    "last_login_at": null,
+    "created_at": "2026-03-10T12:00:00Z",
+    "updated_at": "2026-03-10T12:00:00Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+### PUT /admin/users/:id
+
+Actualiza nombre, email, rol, licencia y opcionalmente password.
+
+> Un usuario no puede cambiar su propio rol.
+
+**Body**
+```json
+{
+  "full_name": "Quimico Principal",
+  "email": "chemist.validator@example.com",
+  "password": "SuperSecret123",
+  "role": "chemist",
+  "license_number": "CHEM-DEV-001"
+}
+```
+
+**Notas frontend**
+
+- `password` es opcional en update; si se omite o va vacío, no cambia.
+- Si `role = chemist`, `license_number` vuelve a ser obligatorio.
+
+### PATCH /admin/users/:id/deactivate
+
+Desactiva al usuario y revoca todos sus refresh tokens activos.
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": {
+    "id": "uuid",
+    "full_name": "Quimico Principal",
+    "email": "chemist.validator@example.com",
+    "role": "chemist",
+    "license_number": "CHEM-DEV-001",
+    "mfa_enabled": false,
+    "is_active": false,
+    "last_login_at": "2026-03-10T10:00:00Z",
+    "created_at": "2026-03-10T09:00:00Z",
+    "updated_at": "2026-03-10T11:00:00Z"
+  },
+  "request_id": "uuid"
+}
+```
+
+**Errores específicos**
+
+| Código | HTTP | Descripción |
+|---|---|---|
+| `ADMIN_USER_NOT_FOUND` | 404 | No existe usuario administrador con ese ID |
+| `EMAIL_ALREADY_EXISTS` | 409 | Email duplicado |
+| `FORBIDDEN` | 403 | No se permite cambiar el propio rol |
+| `VALIDATION_ERROR` | 400 | Rol, email, password o licencia inválidos |
+
+---
+
+## Audit Log
+
+> Requiere `Authorization: Bearer <token>`.
+> Solo `superadmin`.
+
+### GET /admin/audit
+
+Lista eventos de auditoría con filtros.
+
+**Query params**
+
+| Parámetro | Tipo | Default | Descripción |
+|---|---|---|---|
+| `user_id` | UUID | — | Filtrar por usuario actor |
+| `action` | string | — | Filtrar por acción exacta |
+| `entity_type` | string | — | Filtrar por tipo de entidad |
+| `from` | string | — | Fecha inicial `RFC3339` o `YYYY-MM-DD` |
+| `to` | string | — | Fecha final `RFC3339` o `YYYY-MM-DD` |
+| `page` | int | `1` | Número de página |
+| `per_page` | int | `20` | Resultados por página (máx 100) |
+
+**Ejemplo**
+```
+GET /admin/audit?page=1&per_page=20&entity_type=admin_user&action=admin_user.updated
+```
+
+**Respuesta 200**
+```json
+{
+  "success": true,
+  "data": [
+    {
+      "id": "uuid",
+      "user_id": "uuid",
+      "user_type": "admin",
+      "action": "result.published",
+      "entity_type": "result",
+      "entity_id": "uuid",
+      "ip_address": "127.0.0.1",
+      "user_agent": "PostmanRuntime/7.43.0",
+      "details": {
+        "status": "published",
+        "order_id": "uuid",
+        "download_token": "uuid"
+      },
+      "created_at": "2026-03-10T12:30:00Z"
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "per_page": 20,
+  "total_pages": 1,
+  "request_id": "uuid"
+}
+```
+
+**Notas frontend**
+
+- `details` es un objeto dinámico; conviene tratarlo como metadata libre.
+- `entity_id` puede ser `null` para eventos que no apuntan a un registro concreto.
+- `from` y `to` aceptan fecha simple (`YYYY-MM-DD`) o timestamp completo (`RFC3339`).
+- Útil para vistas con filtros combinados y paginación tradicional.
+
+### Acciones de auditoría actualmente registradas
+
+Valores frecuentes que el frontend puede mostrar tal cual o mapear a etiquetas legibles:
+
+- `auth.register`
+- `auth.login`
+- `auth.login_failed`
+- `auth.logout`
+- `client.created`
+- `client.updated`
+- `client.suspended`
+- `order.created`
+- `order.status_updated`
+- `result.uploaded`
+- `result.verified`
+- `result.published`
+- `download.initiated`
+- `download.verified`
+- `admin_user.created`
+- `admin_user.updated`
+- `admin_user.deactivated`
 
 ---
 

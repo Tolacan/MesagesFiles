@@ -44,11 +44,17 @@ func (h *ResultHandler) Upload(c *fiber.Ctx) error {
 		return err
 	}
 
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
 	result, err := h.resultService.Upload(c.UserContext(), services.UploadResultInput{
 		OrderID:      orderID,
 		UploadedBy:   userID,
 		FileBytes:    fileBytes,
 		FileChecksum: checksum,
+		Actor:        actor,
 	})
 	if err != nil {
 		return err
@@ -107,12 +113,12 @@ func (h *ResultHandler) Verify(c *fiber.Ctx) error {
 		return err
 	}
 
-	userID, err := authenticatedUserID(c)
+	actor, err := authenticatedAuditActor(c)
 	if err != nil {
 		return err
 	}
 
-	result, err := h.resultService.Verify(c.UserContext(), resultID, userID)
+	result, err := h.resultService.Verify(c.UserContext(), resultID, actor)
 	if err != nil {
 		return err
 	}
@@ -130,7 +136,12 @@ func (h *ResultHandler) Publish(c *fiber.Ctx) error {
 		return err
 	}
 
-	result, err := h.resultService.Publish(c.UserContext(), resultID)
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
+	result, err := h.resultService.Publish(c.UserContext(), resultID, actor)
 	if err != nil {
 		return err
 	}

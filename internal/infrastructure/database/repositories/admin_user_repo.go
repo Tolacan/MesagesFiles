@@ -148,14 +148,7 @@ func (r *AdminUserRepository) Update(ctx context.Context, user *entities.AdminUs
 	return nil
 }
 
-func (r *AdminUserRepository) List(ctx context.Context, page ports.Pagination) ([]*entities.AdminUser, int64, error) {
-	const countQuery = `SELECT COUNT(*) FROM admin_users`
-
-	var total int64
-	if err := r.pool.QueryRow(ctx, countQuery).Scan(&total); err != nil {
-		return nil, 0, fmt.Errorf("count admin users: %w", err)
-	}
-
+func (r *AdminUserRepository) List(ctx context.Context, filter ports.AdminUserFilter, page ports.Pagination) ([]*entities.AdminUser, int64, error) {
 	perPage := page.PerPage
 	if perPage <= 0 {
 		perPage = 20
@@ -167,15 +160,42 @@ func (r *AdminUserRepository) List(ctx context.Context, page ports.Pagination) (
 	}
 
 	offset := (currentPage - 1) * perPage
-	query := `
+	conditions := make([]string, 0, 2)
+	args := make([]any, 0, 4)
+	argPos := 1
+	if filter.Role != nil {
+		conditions = append(conditions, fmt.Sprintf("role = $%d", argPos))
+		args = append(args, *filter.Role)
+		argPos++
+	}
+	if filter.IsActive != nil {
+		conditions = append(conditions, fmt.Sprintf("is_active = $%d", argPos))
+		args = append(args, *filter.IsActive)
+		argPos++
+	}
+
+	whereClause := ""
+	if len(conditions) > 0 {
+		whereClause = " WHERE " + strings.Join(conditions, " AND ")
+	}
+
+	countQuery := "SELECT COUNT(*) FROM admin_users" + whereClause
+	var total int64
+	if err := r.pool.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count admin users: %w", err)
+	}
+
+	query := fmt.Sprintf(`
 		SELECT id, full_name, email, password_hash, role, license_number,
 		       mfa_secret, mfa_enabled, is_active, last_login_at, created_at, updated_at
 		FROM admin_users
+		%s
 		ORDER BY created_at DESC
-		LIMIT $1 OFFSET $2
-	`
+		LIMIT $%d OFFSET $%d
+	`, whereClause, argPos, argPos+1)
+	args = append(args, perPage, offset)
 
-	rows, err := r.pool.Query(ctx, query, perPage, offset)
+	rows, err := r.pool.Query(ctx, query, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list admin users: %w", err)
 	}

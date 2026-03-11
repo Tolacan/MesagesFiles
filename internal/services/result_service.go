@@ -21,6 +21,7 @@ type UploadResultInput struct {
 	UploadedBy   uuid.UUID
 	FileBytes    []byte
 	FileChecksum string
+	Actor        AuditActor
 }
 
 type ListResultsInput struct {
@@ -51,6 +52,7 @@ type ResultService struct {
 	storage         ports.StorageProvider
 	downloadLinkTTL time.Duration
 	notifier        *NotificationService
+	audit           *AuditService
 }
 
 func NewResultService(
@@ -60,6 +62,7 @@ func NewResultService(
 	storage ports.StorageProvider,
 	downloadLinkTTL time.Duration,
 	notifier *NotificationService,
+	audit *AuditService,
 ) *ResultService {
 	if downloadLinkTTL <= 0 {
 		downloadLinkTTL = 48 * time.Hour
@@ -72,6 +75,7 @@ func NewResultService(
 		storage:         storage,
 		downloadLinkTTL: downloadLinkTTL,
 		notifier:        notifier,
+		audit:           audit,
 	}
 }
 
@@ -111,6 +115,11 @@ func (s *ResultService) Upload(ctx context.Context, input UploadResultInput) (*R
 		return nil, err
 	}
 
+	safeAuditLog(ctx, s.audit, input.Actor, "result.uploaded", "result", &result.ID, map[string]any{
+		"order_id": result.OrderID.String(),
+		"status":   result.Status,
+	})
+
 	return toResultView(result, nil), nil
 }
 
@@ -142,29 +151,34 @@ func (s *ResultService) List(ctx context.Context, input ListResultsInput) ([]*Re
 	return items, total, nil
 }
 
-func (s *ResultService) Verify(ctx context.Context, resultID, chemistID uuid.UUID) (*ResultView, error) {
+func (s *ResultService) Verify(ctx context.Context, resultID uuid.UUID, actor AuditActor) (*ResultView, error) {
 	result, err := s.resultRepo.GetByID(ctx, resultID)
 	if err != nil {
 		return nil, err
 	}
 
-	if err := result.CanBeVerifiedBy(chemistID); err != nil {
+	if err := result.CanBeVerifiedBy(actor.UserID); err != nil {
 		return nil, err
 	}
 
 	now := time.Now().UTC()
 	result.Status = entities.ResultStatusVerified
-	result.VerifiedBy = &chemistID
+	result.VerifiedBy = &actor.UserID
 	result.VerifiedAt = &now
 
 	if err := s.resultRepo.Update(ctx, result); err != nil {
 		return nil, err
 	}
 
+	safeAuditLog(ctx, s.audit, actor, "result.verified", "result", &result.ID, map[string]any{
+		"order_id": result.OrderID.String(),
+		"status":   result.Status,
+	})
+
 	return toResultView(result, nil), nil
 }
 
-func (s *ResultService) Publish(ctx context.Context, resultID uuid.UUID) (*ResultView, error) {
+func (s *ResultService) Publish(ctx context.Context, resultID uuid.UUID, actor AuditActor) (*ResultView, error) {
 	result, err := s.resultRepo.GetByID(ctx, resultID)
 	if err != nil {
 		return nil, err
@@ -216,6 +230,12 @@ func (s *ResultService) Publish(ctx context.Context, resultID uuid.UUID) (*Resul
 			}
 		}(result.ClientID, result.ID, orderNumber, download.DownloadToken)
 	}
+
+	safeAuditLog(ctx, s.audit, actor, "result.published", "result", &result.ID, map[string]any{
+		"order_id":       result.OrderID.String(),
+		"status":         result.Status,
+		"download_token": download.DownloadToken.String(),
+	})
 
 	return toResultView(result, download), nil
 }

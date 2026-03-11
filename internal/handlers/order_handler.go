@@ -44,11 +44,17 @@ func (h *OrderHandler) Create(c *fiber.Ctx) error {
 		return err
 	}
 
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
 	order, err := h.orderService.Create(c.UserContext(), services.CreateOrderInput{
 		ClientID:       clientID,
 		CreatedBy:      createdBy,
 		Notes:          req.Notes,
 		ItemServiceIDs: serviceIDs,
+		Actor:          actor,
 	})
 	if err != nil {
 		return err
@@ -130,8 +136,14 @@ func (h *OrderHandler) UpdateStatus(c *fiber.Ctx) error {
 		return domainerrors.NewDomainError("INVALID_BODY", "request body is invalid", fiber.StatusBadRequest)
 	}
 
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
 	order, err := h.orderService.UpdateStatus(c.UserContext(), id, services.UpdateOrderStatusInput{
 		Status: req.Status,
+		Actor:  actor,
 	})
 	if err != nil {
 		return err

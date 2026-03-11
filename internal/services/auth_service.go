@@ -34,6 +34,13 @@ type LoginInput struct {
 	UserAgent string
 }
 
+type LogoutInput struct {
+	RefreshToken string
+	UserID       uuid.UUID
+	IPAddress    string
+	UserAgent    string
+}
+
 type AuthTokens struct {
 	AccessToken      string
 	RefreshToken     string
@@ -50,17 +57,20 @@ type AuthService struct {
 	adminUsers    ports.AdminUserRepository
 	refreshTokens ports.RefreshTokenRepository
 	jwtManager    *jwtutil.Manager
+	auditService  *AuditService
 }
 
 func NewAuthService(
 	adminUsers ports.AdminUserRepository,
 	refreshTokens ports.RefreshTokenRepository,
 	jwtManager *jwtutil.Manager,
+	auditService *AuditService,
 ) *AuthService {
 	return &AuthService{
 		adminUsers:    adminUsers,
 		refreshTokens: refreshTokens,
 		jwtManager:    jwtManager,
+		auditService:  auditService,
 	}
 }
 
@@ -69,7 +79,7 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*AuthR
 		return nil, err
 	}
 
-	_, total, err := s.adminUsers.List(ctx, ports.Pagination{Page: 1, PerPage: 1})
+	_, total, err := s.adminUsers.List(ctx, ports.AdminUserFilter{}, ports.Pagination{Page: 1, PerPage: 1})
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +121,22 @@ func (s *AuthService) Register(ctx context.Context, input RegisterInput) (*AuthR
 		return nil, err
 	}
 
-	return s.issueTokens(ctx, user, input.IPAddress, input.UserAgent)
+	result, err := s.issueTokens(ctx, user, input.IPAddress, input.UserAgent)
+	if err != nil {
+		return nil, err
+	}
+
+	safeAuditLog(ctx, s.auditService, AuditActor{
+		UserID:    user.ID,
+		UserType:  auditUserTypeAdmin,
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+	}, "auth.register", "admin_user", &user.ID, map[string]any{
+		"email": user.Email,
+		"role":  string(user.Role),
+	})
+
+	return result, nil
 }
 
 func (s *AuthService) Login(ctx context.Context, input LoginInput) (*AuthResult, error) {
@@ -122,6 +147,15 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*AuthResult,
 	user, err := s.adminUsers.GetByEmail(ctx, input.Email)
 	if err != nil {
 		if errors.Is(err, domainerrors.ErrAdminUserNotFound) {
+			safeAuditLog(ctx, s.auditService, AuditActor{
+				UserID:    uuid.Nil,
+				UserType:  auditUserTypeSystem,
+				IPAddress: input.IPAddress,
+				UserAgent: input.UserAgent,
+			}, "auth.login_failed", "auth", nil, map[string]any{
+				"email":  normalizeEmail(input.Email),
+				"reason": "user_not_found",
+			})
 			return nil, domainerrors.ErrInvalidCredentials
 		}
 
@@ -129,10 +163,28 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*AuthResult,
 	}
 
 	if err := hashutil.ComparePassword(user.PasswordHash, input.Password); err != nil {
+		safeAuditLog(ctx, s.auditService, AuditActor{
+			UserID:    user.ID,
+			UserType:  auditUserTypeAdmin,
+			IPAddress: input.IPAddress,
+			UserAgent: input.UserAgent,
+		}, "auth.login_failed", "admin_user", &user.ID, map[string]any{
+			"email":  user.Email,
+			"reason": "invalid_password",
+		})
 		return nil, domainerrors.ErrInvalidCredentials
 	}
 
 	if !user.IsActive {
+		safeAuditLog(ctx, s.auditService, AuditActor{
+			UserID:    user.ID,
+			UserType:  auditUserTypeAdmin,
+			IPAddress: input.IPAddress,
+			UserAgent: input.UserAgent,
+		}, "auth.login_failed", "admin_user", &user.ID, map[string]any{
+			"email":  user.Email,
+			"reason": "user_inactive",
+		})
 		return nil, domainerrors.ErrUserNotActive
 	}
 
@@ -143,7 +195,22 @@ func (s *AuthService) Login(ctx context.Context, input LoginInput) (*AuthResult,
 		return nil, err
 	}
 
-	return s.issueTokens(ctx, user, input.IPAddress, input.UserAgent)
+	result, err := s.issueTokens(ctx, user, input.IPAddress, input.UserAgent)
+	if err != nil {
+		return nil, err
+	}
+
+	safeAuditLog(ctx, s.auditService, AuditActor{
+		UserID:    user.ID,
+		UserType:  auditUserTypeAdmin,
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+	}, "auth.login", "admin_user", &user.ID, map[string]any{
+		"email": user.Email,
+		"role":  string(user.Role),
+	})
+
+	return result, nil
 }
 
 func (s *AuthService) Refresh(ctx context.Context, rawToken, ipAddress, userAgent string) (*AuthResult, error) {
@@ -194,6 +261,52 @@ func (s *AuthService) Refresh(ctx context.Context, rawToken, ipAddress, userAgen
 	}
 
 	return s.issueTokens(ctx, user, ipAddress, userAgent)
+}
+
+func (s *AuthService) Logout(ctx context.Context, input LogoutInput) error {
+	rawToken := strings.TrimSpace(input.RefreshToken)
+	if rawToken == "" {
+		return domainerrors.NewDomainError("VALIDATION_ERROR", "refresh_token is required", 400)
+	}
+
+	claims, err := s.jwtManager.ValidateRefreshToken(rawToken)
+	if err != nil {
+		return mapTokenError(err)
+	}
+
+	tokenHash := hashutil.SHA256Hex(rawToken)
+	storedToken, err := s.refreshTokens.GetByTokenHash(ctx, tokenHash)
+	if err != nil {
+		return err
+	}
+
+	if storedToken.RevokedAt != nil {
+		return domainerrors.ErrTokenInvalid
+	}
+	if time.Now().UTC().After(storedToken.ExpiresAt) {
+		return domainerrors.ErrTokenExpired
+	}
+
+	tokenUserID, err := uuid.Parse(claims.Subject)
+	if err != nil {
+		return domainerrors.ErrTokenInvalid
+	}
+	if tokenUserID != input.UserID || storedToken.UserID != input.UserID {
+		return domainerrors.ErrTokenInvalid
+	}
+
+	if err := s.refreshTokens.RevokeByTokenHash(ctx, tokenHash); err != nil {
+		return err
+	}
+
+	safeAuditLog(ctx, s.auditService, AuditActor{
+		UserID:    input.UserID,
+		UserType:  auditUserTypeAdmin,
+		IPAddress: input.IPAddress,
+		UserAgent: input.UserAgent,
+	}, "auth.logout", "refresh_token", nil, nil)
+
+	return nil
 }
 
 func (s *AuthService) issueTokens(ctx context.Context, user *entities.AdminUser, ipAddress, userAgent string) (*AuthResult, error) {

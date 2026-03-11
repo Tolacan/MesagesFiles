@@ -30,12 +30,18 @@ func (h *ClientHandler) Create(c *fiber.Ctx) error {
 		return domainerrors.NewDomainError("INVALID_BODY", "request body is invalid", fiber.StatusBadRequest)
 	}
 
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
 	client, err := h.clientService.Create(c.UserContext(), services.CreateClientInput{
 		FullName:     req.FullName,
 		PhoneNumber:  req.PhoneNumber,
 		DateOfBirth:  req.DateOfBirth,
 		GovernmentID: req.GovernmentID,
 		Email:        req.Email,
+		Actor:        actor,
 	})
 	if err != nil {
 		return err
@@ -119,12 +125,18 @@ func (h *ClientHandler) Update(c *fiber.Ctx) error {
 		return domainerrors.NewDomainError("INVALID_BODY", "request body is invalid", fiber.StatusBadRequest)
 	}
 
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
 	client, err := h.clientService.Update(c.UserContext(), id, services.UpdateClientInput{
 		FullName:     req.FullName,
 		PhoneNumber:  req.PhoneNumber,
 		DateOfBirth:  req.DateOfBirth,
 		GovernmentID: req.GovernmentID,
 		Email:        req.Email,
+		Actor:        actor,
 	})
 	if err != nil {
 		return err
@@ -143,7 +155,12 @@ func (h *ClientHandler) Suspend(c *fiber.Ctx) error {
 		return err
 	}
 
-	client, err := h.clientService.Suspend(c.UserContext(), id)
+	actor, err := authenticatedAuditActor(c)
+	if err != nil {
+		return err
+	}
+
+	client, err := h.clientService.Suspend(c.UserContext(), id, actor)
 	if err != nil {
 		return err
 	}

@@ -66,6 +66,7 @@ func main() {
 	resultRepo := repositories.NewResultRepository(dbPool)
 	downloadRepo := repositories.NewDownloadRepository(dbPool)
 	waMessageRepo := repositories.NewWhatsAppMessageRepository(dbPool)
+	auditLogRepo := repositories.NewAuditLogRepository(dbPool)
 
 	adminUserRepo := repositories.NewAdminUserRepository(dbPool)
 	refreshTokenRepo := repositories.NewRefreshTokenRepository(dbPool)
@@ -88,13 +89,17 @@ func main() {
 		cfg.DownloadBaseURL,
 		cfg.IsTwilioEnabled(),
 	)
-	clientService := services.NewClientService(clientRepo, cryptoProvider)
+	auditService := services.NewAuditService(auditLogRepo)
+	clientService := services.NewClientService(clientRepo, cryptoProvider, auditService)
 	catalogService := services.NewCatalogService(catalogRepo)
-	orderService := services.NewOrderService(orderRepo, clientRepo, catalogRepo)
-	resultService := services.NewResultService(resultRepo, orderRepo, downloadRepo, storage, cfg.DownloadLinkTTL, notificationService)
-	downloadService := services.NewDownloadService(downloadRepo, resultRepo, storage, cfg.VerificationCodeTTL, 5*time.Minute, cfg.IsDevelopment(), notificationService)
-	authService := services.NewAuthService(adminUserRepo, refreshTokenRepo, jwtManager)
+	orderService := services.NewOrderService(orderRepo, clientRepo, catalogRepo, auditService)
+	resultService := services.NewResultService(resultRepo, orderRepo, downloadRepo, storage, cfg.DownloadLinkTTL, notificationService, auditService)
+	downloadService := services.NewDownloadService(downloadRepo, resultRepo, storage, cfg.VerificationCodeTTL, 5*time.Minute, cfg.IsDevelopment(), notificationService, auditService)
+	authService := services.NewAuthService(adminUserRepo, refreshTokenRepo, jwtManager, auditService)
+	adminUserService := services.NewAdminUserService(adminUserRepo, refreshTokenRepo, auditService)
 	clientHandler := handlers.NewClientHandler(clientService, notificationService)
+	adminUserHandler := handlers.NewAdminUserHandler(adminUserService)
+	auditHandler := handlers.NewAuditHandler(auditService)
 	catalogHandler := handlers.NewCatalogHandler(catalogService)
 	orderHandler := handlers.NewOrderHandler(orderService)
 	resultHandler := handlers.NewResultHandler(resultService)
@@ -106,7 +111,22 @@ func main() {
 		ErrorHandler: middleware.ErrorHandler,
 		AppName:      "Lab API v1.0.0",
 	})
-	router.Setup(app, cfg, healthHandler, authHandler, clientHandler, catalogHandler, orderHandler, resultHandler, downloadHandler, webhookHandler, jwtManager)
+	router.Setup(
+		app,
+		cfg,
+		healthHandler,
+		authHandler,
+		adminUserHandler,
+		auditHandler,
+		clientHandler,
+		catalogHandler,
+		orderHandler,
+		resultHandler,
+		downloadHandler,
+		webhookHandler,
+		jwtManager,
+		redisCache.Client(),
+	)
 
 	go func() {
 		if err := app.Listen(":" + cfg.ServerPort); err != nil {
